@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue';
 import { api } from '../api.js';
 import { APPLICATION_FIELDS, STATUSES, statusInfo, formatMoney, formatDate, salaryGap } from '../applications.js';
 import EntryForm from './EntryForm.vue';
+import EmailUpdates from './EmailUpdates.vue';
 
 const applications = ref([]);
 const error = ref('');
@@ -88,6 +89,8 @@ onMounted(load);
       <h2>My applications</h2>
       <button v-if="!adding" @click="startAdd">+ New application</button>
     </div>
+
+    <EmailUpdates @changed="load" />
 
     <div v-if="adding" class="card">
       <h3 class="form-title">New application</h3>

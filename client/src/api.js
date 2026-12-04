@@ -44,6 +44,14 @@ export const api = {
   setApplicationStatus: (id, status) => json('PATCH', `/applications/${id}/status`, { status }),
   deleteApplication: (id) => request(`/applications/${id}`, { method: 'DELETE' }),
 
+  gmailStatus: () => request('/gmail/status'),
+  gmailConnectUrl: () => request('/gmail/connect'),
+  gmailDisconnect: (deleteData) => json('POST', '/gmail/disconnect', { deleteData }),
+  gmailSync: () => json('POST', '/gmail/sync', {}),
+  emailEvents: (status = 'pending') => request(`/gmail/events?status=${status}`),
+  applyEmailEvent: (id) => json('POST', `/gmail/events/${id}/apply`, {}),
+  dismissEmailEvent: (id) => json('POST', `/gmail/events/${id}/dismiss`, {}),
+
   listDocuments: () => request('/documents'),
   uploadDocument: (file, type, label) => {
     const form = new FormData();

@@ -2,7 +2,7 @@
 
 Track your job applications and keep your profile in one place. The app has two sections:
 
-- **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives
+- **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates.
 - **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
 
 Stack: **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
@@ -86,6 +86,96 @@ or `claude-haiku-5-5` for lower prices.
 | "rate limited" | Wait a minute and try again |
 | "Only PDF, DOCX and TXT files can be analyzed" | Export the CV as PDF (old .doc and .odt are not supported for analysis) |
 
+## Gmail integration
+
+Connect your Gmail account and the app reads your recent emails, uses Claude to find the ones about your job
+applications, and suggests updates in **My Applications → Email updates**. Emails that are not about job
+applications are discarded.
+
+Requires the [AI features](#ai-features-cv-analysis) to be set up (`ANTHROPIC_API_KEY`).
+
+### What it detects
+
+| Category | Example | Suggested change |
+| -------- | ------- | ---------------- |
+| Application received | "Thanks for applying to …" | Status → Applied (sets the applied date) |
+| Interview invitation | "We'd like to invite you to a second round" | Status → Interviewing |
+| Assessment | Coding challenge, case study | Status → Interviewing |
+| Offer | Job offer, contract | Status → Offer |
+| Rejection | "We decided to move forward with other candidates" | Status → Rejected |
+| Recruiter outreach | A recruiter contacts you about a role | New application (To apply) |
+| Other update | Rescheduling, request for documents | Added as a note |
+
+Each email is matched to an existing application by company name (legal suffixes like GmbH or Inc. are ignored).
+With no match, the suggestion is to add a new application. A status never moves backwards: an "application
+received" email won't undo "Interviewing". Every applied email is also added to the application's **Notes**
+with its date, so you get a timeline.
+
+**Nothing changes automatically.** Each suggestion has **Apply** and **Dismiss** buttons, and **Apply all**
+handles the whole list, oldest email first.
+
+### 1. Create Google OAuth credentials (one time)
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/) and create a project (for example "Job Applications").
+2. **APIs & Services → Library**: search for **Gmail API** and click **Enable**.
+3. **APIs & Services → OAuth consent screen** (Google Auth Platform):
+   - User type **External**, app name, your email as support and developer contact.
+   - **Data access / Scopes**: add `https://www.googleapis.com/auth/gmail.readonly`.
+   - **Audience / Test users**: add the Gmail address(es) you will connect. While the app is in *Testing*
+     mode only these users can connect, and Google doesn't need to review the app.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type **Web application**.
+   - **Authorized redirect URIs**: `http://localhost:3000/api/gmail/callback`
+     (in production, `https://your-domain/api/gmail/callback`).
+5. Copy the **Client ID** and **Client secret**.
+
+### 2. Configure the server
+
+In `server/.env`:
+
+```bash
+GOOGLE_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=GOCSPX-...
+GOOGLE_REDIRECT_URI=http://localhost:3000/api/gmail/callback   # must match the console exactly
+CLIENT_URL=http://localhost:5173    # where to return after connecting (dev: the Vite app; production: leave empty)
+
+# Optional
+GMAIL_SYNC_DAYS=30         # how far back the first check looks
+GMAIL_MAX_PER_SYNC=200     # emails analyzed per click (click again to continue)
+LLM_EMAIL_EFFORT=low       # reasoning effort for classifying emails
+```
+
+Restart the server.
+
+### 3. Use it
+
+1. **My Applications → Email updates → Connect Gmail.** Sign in with Google and allow read access. Google
+   shows an "unverified app" warning while the app is in Testing mode; continue via **Advanced**.
+2. Click **Check emails**. The first run looks at the last 30 days; later runs only look at new mail.
+3. Review the suggestions and click **Apply** or **Dismiss**.
+4. **Disconnect** removes the app's access, on Google's side as well. You can also choose to delete the stored
+   email updates.
+
+### Privacy and security
+
+- **Read-only:** the app asks only for `gmail.readonly`. It cannot send, delete or change emails.
+- **Token storage:** the Google refresh token is stored encrypted (AES-256-GCM) in MongoDB. The key is derived
+  from `JWT_SECRET`, so changing `JWT_SECRET` means reconnecting Gmail.
+- **Filtering:** Gmail's Promotions, Social and Forums tabs, chats, sent mail and drafts are skipped before
+  anything is analyzed.
+- **What Claude sees:** for every remaining email, the sender, subject, date and the first 6,000 characters of
+  the body (longer emails are shortened).
+- **What is stored:** for irrelevant emails, only the Gmail message ID (so it is never analyzed again). For
+  relevant emails, sender, subject, date and Claude's short summary. Email bodies are never stored.
+- **Untrusted content:** emails are treated as untrusted data. The prompt tells Claude to ignore instructions
+  inside emails, the output is restricted to a fixed schema, and nothing is changed without your click.
+
+### Cost
+
+Emails are classified in batches of 10 at low reasoning effort. A typical check of 100 emails costs roughly
+$0.10–0.30 with Claude Opus 5.5, depending on email length. Token usage is returned in the sync response
+(`usage`). To lower cost, set `LLM_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` (this also affects CV analysis).
+
 ## GitHub project import
 
 Add your public GitHub repositories to **About me → Projects**:
@@ -141,6 +231,14 @@ npm start          # Express serves the API and the built client on :3000
 | DELETE | /api/profile/:section/:id | ✓ | Delete an entry |
 | GET    | /api/llm/status    |      | Whether AI is configured, and which model |
 | POST   | /api/documents/:id/analyze | ✓ | Read a CV with AI and return proposed profile data (not saved) |
+| GET    | /api/gmail/status  | ✓    | Whether Gmail is configured/connected, last check, pending updates |
+| GET    | /api/gmail/connect | ✓    | Google consent URL to connect Gmail |
+| GET    | /api/gmail/callback |     | OAuth redirect target (Google sends the browser here) |
+| POST   | /api/gmail/sync    | ✓    | Fetch new emails, classify them, store relevant ones |
+| POST   | /api/gmail/disconnect | ✓ | Revoke access; `{deleteData: true}` also deletes stored updates |
+| GET    | /api/gmail/events?status=pending | ✓ | Relevant emails with a suggested action |
+| POST   | /api/gmail/events/:id/apply | ✓ | Apply the suggestion (update / create application, add note) |
+| POST   | /api/gmail/events/:id/dismiss | ✓ | Dismiss the email |
 | POST   | /api/profile/github/preview | ✓ | `{github}` (link or username) → public repos as proposed projects (not saved) |
 | POST   | /api/profile/import | ✓   | Save profile data in bulk `{mode: "append"|"replace", headline?, summary?, experiences?, education?, projects?}` |
 | GET    | /api/applications  | ✓    | List your applications |

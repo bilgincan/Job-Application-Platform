@@ -1,18 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue';
-import { api } from '../api.js';
-import { SECTIONS } from '../sections.js';
+import { api } from '../api.ts';
+import { SECTIONS } from '../sections.ts';
+import { errorMessage } from '../fields.ts';
+import type { CvAnalysis, ImportResult, ProfileImport, SectionEntries, SectionKey, StoredDocument } from '../types.ts';
 
-const props = defineProps({ document: { type: Object, required: true } });
-const emit = defineEmits(['close', 'imported']);
+const props = defineProps<{ document: StoredDocument }>();
+const emit = defineEmits<{ close: []; imported: [result: ImportResult] }>();
 
-const state = ref('analyzing'); // analyzing | review | importing | error
+const state = ref<'analyzing' | 'review' | 'importing' | 'error'>('analyzing');
 const error = ref('');
-const result = ref(null);
-const mode = ref('append');
+const result = ref<CvAnalysis | null>(null);
+const mode = ref<ProfileImport['mode']>('append');
 const useHeadline = ref(true);
 const useSummary = ref(true);
-const selected = reactive({}); // section -> array of booleans
+const selected = reactive<Partial<Record<SectionKey, boolean[]>>>({}); // section -> one checkbox per entry
 
 const totalSelected = computed(() =>
   SECTIONS.reduce((n, s) => n + (selected[s.key] || []).filter(Boolean).length, 0)
@@ -22,29 +24,36 @@ async function analyze() {
   state.value = 'analyzing';
   error.value = '';
   try {
-    result.value = await api.analyzeDocument(props.document.id);
-    for (const s of SECTIONS) selected[s.key] = result.value.proposal[s.key].map(() => true);
-    useHeadline.value = !!result.value.proposal.headline;
-    useSummary.value = !!result.value.proposal.summary;
+    const analysis = await api.analyzeDocument(props.document.id);
+    result.value = analysis;
+    for (const s of SECTIONS) selected[s.key] = analysis.proposal[s.key].map(() => true);
+    useHeadline.value = !!analysis.proposal.headline;
+    useSummary.value = !!analysis.proposal.summary;
     state.value = 'review';
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
     state.value = 'error';
   }
 }
 
 async function importSelected() {
+  if (!result.value) return;
   state.value = 'importing';
   const p = result.value.proposal;
-  const payload = { mode: mode.value };
+  const pick = <K extends SectionKey>(key: K) => (p[key] as SectionEntries[K][]).filter((_, i) => selected[key]?.[i]);
+  const payload: ProfileImport = {
+    mode: mode.value,
+    experiences: pick('experiences'),
+    education: pick('education'),
+    projects: pick('projects'),
+  };
   if (useHeadline.value) payload.headline = p.headline;
   if (useSummary.value) payload.summary = p.summary;
-  for (const s of SECTIONS) payload[s.key] = p[s.key].filter((_, i) => selected[s.key][i]);
   try {
     const res = await api.importProfile(payload);
     emit('imported', res);
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
     state.value = 'review';
   }
 }
@@ -74,7 +83,7 @@ onMounted(analyze);
         </div>
       </div>
 
-      <template v-else>
+      <template v-else-if="result">
         <p class="hint-text">
           Review what was found. Untick anything you don't want, then import. You can edit every entry afterwards.
         </p>
@@ -94,7 +103,7 @@ onMounted(analyze);
             <h3>{{ s.title }} <span class="count">{{ result.proposal[s.key].length }}</span></h3>
             <p v-if="!result.proposal[s.key].length" class="empty">Nothing found.</p>
             <label v-for="(entry, i) in result.proposal[s.key]" :key="i" class="review-item">
-              <input type="checkbox" v-model="selected[s.key][i]" />
+              <input type="checkbox" v-model="selected[s.key]![i]" />
               <div>
                 <strong>{{ s.card(entry).title }}</strong>
                 <p v-if="s.card(entry).subtitle">{{ s.card(entry).subtitle }}</p>

@@ -1,49 +1,52 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
+import { api } from '../api.ts';
+import { errorMessage } from '../fields.ts';
+import type { DocumentType, ImportResult, LlmStatus, StoredDocument } from '../types.ts';
 import CvImportDialog from './CvImportDialog.vue';
 
-const emit = defineEmits(['profile-updated']);
+const emit = defineEmits<{ 'profile-updated': [] }>();
 
-const TYPES = [
+const TYPES: { key: DocumentType; title: string; singular: string }[] = [
   { key: 'cv', title: 'CVs / Résumés', singular: 'CV' },
   { key: 'cover_letter', title: 'Cover letters', singular: 'cover letter' },
 ];
 const ACCEPT = '.pdf,.doc,.docx,.odt,.txt';
 
-const documents = ref([]);
+const documents = ref<StoredDocument[]>([]);
 const error = ref('');
-const uploading = ref(null); // type currently uploading
-const labels = ref({ cv: '', cover_letter: '' });
-const fileInputs = ref({});
-const editing = ref(null); // { id, label }
-const llm = ref({ configured: false });
-const importing = ref(null); // document being analyzed
+const uploading = ref<DocumentType | null>(null); // type currently uploading
+const labels = ref<Record<DocumentType, string>>({ cv: '', cover_letter: '' });
+const fileInputs = ref<Partial<Record<DocumentType, HTMLInputElement | null>>>({});
+const editing = ref<{ id: string; label: string } | null>(null);
+const llm = ref<LlmStatus>({ configured: false });
+const importing = ref<StoredDocument | null>(null); // document being analyzed
 const notice = ref('');
 const ANALYZABLE = ['application/pdf', 'text/plain', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
 
-function onImported({ imported, skipped }) {
+function onImported({ imported, skipped }: ImportResult) {
   importing.value = null;
-  const n = Object.values(imported).reduce((a, b) => a + b, 0);
+  const n = Object.values(imported).reduce((a, b) => a + (b ?? 0), 0);
   notice.value = `Imported ${n} entr${n === 1 ? 'y' : 'ies'} into About me${skipped ? ` (${skipped} skipped)` : ''}.`;
   emit('profile-updated');
 }
 
 const byType = computed(() =>
-  Object.fromEntries(TYPES.map((t) => [t.key, documents.value.filter((d) => d.type === t.key)]))
+  Object.fromEntries(TYPES.map((t) => [t.key, documents.value.filter((d) => d.type === t.key)])) as Record<DocumentType, StoredDocument[]>
 );
 
 async function load() {
   try {
     documents.value = await api.listDocuments();
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   }
 }
 
-async function upload(type, event) {
-  const file = event.target.files[0];
-  event.target.value = '';
+async function upload(type: DocumentType, event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
   if (!file) return;
   if (file.size > 10 * 1024 * 1024) {
     error.value = 'File is larger than 10 MB';
@@ -56,19 +59,19 @@ async function upload(type, event) {
     documents.value.unshift(doc);
     labels.value[type] = '';
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   } finally {
     uploading.value = null;
   }
 }
 
-async function open(doc) {
+async function open(doc: StoredDocument) {
   const url = URL.createObjectURL(await api.documentBlob(doc.id));
   window.open(url, '_blank', 'noopener');
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-async function download(doc) {
+async function download(doc: StoredDocument) {
   const url = URL.createObjectURL(await api.documentBlob(doc.id, true));
   const a = Object.assign(document.createElement('a'), { href: url, download: doc.originalName });
   a.click();
@@ -76,21 +79,23 @@ async function download(doc) {
 }
 
 async function saveLabel() {
+  if (!editing.value) return;
   const { id, label } = editing.value;
   const updated = await api.updateDocument(id, { label });
-  Object.assign(documents.value.find((d) => d.id === id), updated);
+  const doc = documents.value.find((d) => d.id === id);
+  if (doc) Object.assign(doc, updated);
   editing.value = null;
 }
 
-async function remove(doc) {
+async function remove(doc: StoredDocument) {
   if (!confirm(`Delete "${doc.label || doc.originalName}"? This cannot be undone.`)) return;
   await api.deleteDocument(doc.id);
   documents.value = documents.value.filter((d) => d.id !== doc.id);
 }
 
-const formatSize = (b) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
-const formatDate = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-const ext = (name) => (name.split('.').pop() || '').toUpperCase().slice(0, 4);
+const formatSize = (b: number) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
+const formatDate = (d: string) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+const ext = (name: string) => (name.split('.').pop() || '').toUpperCase().slice(0, 4);
 
 onMounted(() => {
   load();
@@ -117,10 +122,10 @@ onMounted(() => {
           type="file"
           :accept="ACCEPT"
           hidden
-          :ref="(el) => (fileInputs[t.key] = el)"
+          :ref="(el) => (fileInputs[t.key] = el as HTMLInputElement | null)"
           @change="upload(t.key, $event)"
         />
-        <button type="button" :disabled="uploading === t.key" @click="fileInputs[t.key].click()">
+        <button type="button" :disabled="uploading === t.key" @click="fileInputs[t.key]?.click()">
           {{ uploading === t.key ? 'Uploading…' : `Upload ${t.singular}` }}
         </button>
       </form>

@@ -1,15 +1,17 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
-import { statusInfo, formatDate } from '../applications.js';
+import { api } from '../api.ts';
+import { statusInfo, formatDate, type StatusColor } from '../applications.ts';
+import { errorMessage } from '../fields.ts';
+import type { EmailCategory, EmailEvent, GmailStatus, Suggestion } from '../types.ts';
 
-const emit = defineEmits(['changed']);
+const emit = defineEmits<{ changed: [] }>();
 
-const status = ref(null);
-const events = ref([]);
+const status = ref<GmailStatus | null>(null);
+const events = ref<EmailEvent[]>([]);
 const syncing = ref(false);
-const busy = ref({}); // event id -> true while applying/dismissing
-const message = ref(null); // { type: 'ok' | 'error', text }
+const busy = ref<Record<string, boolean>>({}); // event id -> true while applying/dismissing
+const message = ref<{ type: 'ok' | 'error'; text: string } | null>(null);
 const expanded = ref(true);
 
 const actionable = computed(() => events.value.filter((e) => e.suggestion?.type !== 'none'));
@@ -25,8 +27,9 @@ function readRedirectResult() {
 }
 
 async function load() {
-  status.value = await api.gmailStatus();
-  events.value = status.value.connected ? await api.emailEvents() : [];
+  const current = await api.gmailStatus();
+  status.value = current;
+  events.value = current.connected ? await api.emailEvents() : [];
 }
 
 async function connect() {
@@ -34,7 +37,7 @@ async function connect() {
     const { url } = await api.gmailConnectUrl();
     window.location.href = url;
   } catch (e) {
-    message.value = { type: 'error', text: e.message };
+    message.value = { type: 'error', text: errorMessage(e) };
   }
 }
 
@@ -55,27 +58,27 @@ async function sync() {
     if (r.remaining) parts.push(`${r.remaining} more left — click again to continue`);
     message.value = { type: 'ok', text: parts.join(' · ') + '.' };
   } catch (e) {
-    message.value = { type: 'error', text: e.message };
+    message.value = { type: 'error', text: errorMessage(e) };
   } finally {
     syncing.value = false;
     await load();
   }
 }
 
-async function apply(e) {
+async function apply(e: EmailEvent) {
   busy.value[e.id] = true;
   try {
     await api.applyEmailEvent(e.id);
     events.value = events.value.filter((x) => x.id !== e.id);
     emit('changed');
   } catch (err) {
-    message.value = { type: 'error', text: err.message };
+    message.value = { type: 'error', text: errorMessage(err) };
   } finally {
     delete busy.value[e.id];
   }
 }
 
-async function dismiss(e) {
+async function dismiss(e: EmailEvent) {
   busy.value[e.id] = true;
   try {
     await api.dismissEmailEvent(e.id);
@@ -91,23 +94,23 @@ async function applyAll() {
   await load();
 }
 
-function describe(s) {
+function describe(s: Suggestion | null): string {
   if (!s) return '';
-  const label = (v) => statusInfo(v).label;
+  const label = (v: string) => statusInfo(v).label;
   if (s.type === 'update') return `Move “${s.company}” from ${label(s.from)} to ${label(s.to)}`;
   if (s.type === 'note') return `Add as a note to “${s.company}”`;
   if (s.type === 'create') return `Add new application “${s.company}”${s.position ? ` (${s.position})` : ''} as ${label(s.status)}`;
   return 'No matching application';
 }
 
-const CATEGORY_COLOR = {
+const CATEGORY_COLOR: Record<EmailCategory, StatusColor> = {
   application_received: 'blue', interview_invitation: 'purple', assessment: 'purple',
   offer: 'green', rejection: 'red', recruiter_outreach: 'amber', other_update: 'gray',
 };
 
 onMounted(async () => {
   readRedirectResult();
-  try { await load(); } catch (e) { message.value = { type: 'error', text: e.message }; }
+  try { await load(); } catch (e) { message.value = { type: 'error', text: errorMessage(e) }; }
 });
 </script>
 

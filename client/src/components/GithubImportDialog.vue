@@ -1,16 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
-import { formatRange } from '../sections.js';
+import { api } from '../api.ts';
+import { formatRange } from '../sections.ts';
+import { errorMessage } from '../fields.ts';
+import type { GithubUser, ImportResult, RepoProposal } from '../types.ts';
 
-const props = defineProps({ initial: { type: String, default: '' } });
-const emit = defineEmits(['close', 'imported']);
+const props = withDefaults(defineProps<{ initial?: string }>(), { initial: '' });
+const emit = defineEmits<{ close: []; imported: [result: ImportResult] }>();
 
 const github = ref(props.initial);
-const state = ref('input'); // input | loading | review | importing
+const state = ref<'input' | 'loading' | 'review' | 'importing'>('input');
 const error = ref('');
-const user = ref(null);
-const repos = ref([]); // [{ project, meta, selected }]
+const user = ref<GithubUser | null>(null);
+const repos = ref<(RepoProposal & { selected: boolean })[]>([]);
 const showForks = ref(false);
 
 const visible = computed(() => repos.value.filter((r) => showForks.value || !r.meta.fork));
@@ -31,12 +33,12 @@ async function fetchRepos() {
     }));
     state.value = 'review';
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
     state.value = 'input';
   }
 }
 
-function setAll(value) {
+function setAll(value: boolean) {
   for (const r of visible.value) if (!r.meta.alreadyAdded) r.selected = value;
 }
 
@@ -47,12 +49,12 @@ async function importSelected() {
     const res = await api.importProfile({ mode: 'append', projects });
     emit('imported', res);
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
     state.value = 'review';
   }
 }
 
-const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
 
 onMounted(() => {
   if (props.initial) fetchRepos();

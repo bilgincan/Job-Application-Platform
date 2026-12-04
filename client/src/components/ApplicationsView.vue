@@ -1,24 +1,26 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
-import { APPLICATION_FIELDS, STATUSES, statusInfo, formatMoney, formatDate, salaryGap } from '../applications.js';
+import { api } from '../api.ts';
+import { APPLICATION_FIELDS, STATUSES, statusInfo, formatMoney, formatDate, salaryGap } from '../applications.ts';
+import { errorMessage, type SubmitControl, type SubmittedValues } from '../fields.ts';
+import type { Application, ApplicationStatus } from '../types.ts';
 import EntryForm from './EntryForm.vue';
 import EmailUpdates from './EmailUpdates.vue';
 import CompanyDialog from './CompanyDialog.vue';
 import GenerateDocuments from './GenerateDocuments.vue';
 
-const applications = ref([]);
+const applications = ref<Application[]>([]);
 const error = ref('');
 const loading = ref(true);
 const adding = ref(false);
-const editingId = ref(null);
-const filter = ref('all');
+const editingId = ref<string | null>(null);
+const filter = ref<'all' | ApplicationStatus>('all');
 const search = ref('');
-const expanded = ref({}); // id -> show full job description
-const company = ref(null); // { name, applicationId, research } for the company dialog
+const expanded = ref<Record<string, boolean>>({}); // id -> show full job description
+const company = ref<{ name: string; applicationId: string; research: boolean } | null>(null); // for the company dialog
 
 const counts = computed(() => {
-  const c = { all: applications.value.length };
+  const c: Record<string, number> = { all: applications.value.length };
   for (const s of STATUSES) c[s.value] = applications.value.filter((a) => a.status === s.value).length;
   return c;
 });
@@ -36,13 +38,13 @@ async function load() {
   try {
     applications.value = await api.listApplications();
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   } finally {
     loading.value = false;
   }
 }
 
-async function create(data, { resolve, reject }) {
+async function create(data: SubmittedValues, { resolve, reject }: SubmitControl) {
   try {
     applications.value.unshift(await api.addApplication(data));
     adding.value = false;
@@ -50,7 +52,7 @@ async function create(data, { resolve, reject }) {
   } catch (e) { reject(e); }
 }
 
-async function update(app, data, { resolve, reject }) {
+async function update(app: Application, data: SubmittedValues, { resolve, reject }: SubmitControl) {
   try {
     Object.assign(app, await api.updateApplication(app.id, data));
     editingId.value = null;
@@ -58,18 +60,18 @@ async function update(app, data, { resolve, reject }) {
   } catch (e) { reject(e); }
 }
 
-async function changeStatus(app, status) {
+async function changeStatus(app: Application, status: ApplicationStatus) {
   const previous = app.status;
   app.status = status;
   try {
     Object.assign(app, await api.setApplicationStatus(app.id, status));
   } catch (e) {
     app.status = previous;
-    error.value = e.message;
+    error.value = errorMessage(e);
   }
 }
 
-async function remove(app) {
+async function remove(app: Application) {
   if (!confirm(`Delete the application at "${app.company}"?`)) return;
   await api.deleteApplication(app.id);
   applications.value = applications.value.filter((a) => a.id !== app.id);
@@ -81,7 +83,7 @@ function startAdd() {
 }
 
 const LONG = 280;
-const isLong = (text) => text && text.length > LONG;
+const isLong = (text: string) => Boolean(text && text.length > LONG);
 
 onMounted(load);
 </script>
@@ -158,7 +160,7 @@ onMounted(load);
             :class="`status-${statusInfo(app.status).color}`"
             :value="app.status"
             aria-label="Status"
-            @change="changeStatus(app, $event.target.value)"
+            @change="changeStatus(app, ($event.target as HTMLSelectElement).value as ApplicationStatus)"
           >
             <option v-for="s in STATUSES" :key="s.value" :value="s.value">{{ s.label }}</option>
           </select>
@@ -179,8 +181,8 @@ onMounted(load);
               {{ formatMoney(app.salaryOffered, app.currency) || '—' }}
               <small
                 v-if="salaryGap(app.salaryExpectation, app.salaryOffered)"
-                :class="salaryGap(app.salaryExpectation, app.salaryOffered).pct >= 0 ? 'gap-up' : 'gap-down'"
-              >{{ salaryGap(app.salaryExpectation, app.salaryOffered).text }}</small>
+                :class="salaryGap(app.salaryExpectation, app.salaryOffered)!.pct >= 0 ? 'gap-up' : 'gap-down'"
+              >{{ salaryGap(app.salaryExpectation, app.salaryOffered)!.text }}</small>
             </dd>
           </div>
         </dl>

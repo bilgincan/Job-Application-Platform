@@ -1,31 +1,33 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
-import { auth } from '../auth.js';
-import { SECTIONS } from '../sections.js';
+import { api } from '../api.ts';
+import { auth } from '../auth.ts';
+import { SECTIONS } from '../sections.ts';
+import { errorMessage } from '../fields.ts';
+import type { ImportResult, Profile } from '../types.ts';
 import ProfileSection from './ProfileSection.vue';
 import DocumentsSection from './DocumentsSection.vue';
 import GithubImportDialog from './GithubImportDialog.vue';
 
-const TABS = [...SECTIONS.map((s) => ({ key: s.key, label: s.title })), { key: 'documents', label: 'CVs & cover letters' }];
+const TABS = [...SECTIONS.map((s) => ({ key: s.key as string, label: s.title })), { key: 'documents', label: 'CVs & cover letters' }];
 
-function readTab() {
+function readTab(): string {
   try { return localStorage.getItem('profile_tab') || 'experiences'; } catch { return 'experiences'; }
 }
 const tab = ref(readTab());
-function selectTab(key) {
+function selectTab(key: string) {
   tab.value = key;
   try { localStorage.setItem('profile_tab', key); } catch {}
 }
 
-const profile = ref(null);
+const profile = ref<Profile | null>(null);
 const error = ref('');
 const editingHeader = ref(false);
 const header = ref({ headline: '', summary: '' });
 const githubOpen = ref(false);
 const githubNotice = ref('');
 
-function onGithubImported({ imported }) {
+function onGithubImported({ imported }: ImportResult) {
   githubOpen.value = false;
   const n = imported.projects || 0;
   githubNotice.value = `Added ${n} project${n === 1 ? '' : 's'} from GitHub.`;
@@ -38,11 +40,12 @@ async function load() {
   try {
     profile.value = await api.getProfile();
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   }
 }
 
 function startHeaderEdit() {
+  if (!profile.value) return;
   header.value = { headline: profile.value.headline, summary: profile.value.summary };
   editingHeader.value = true;
 }
@@ -70,7 +73,7 @@ onMounted(load);
       <template v-else>
         <div class="entry-head">
           <div>
-            <h2>{{ auth.user.name }}</h2>
+            <h2>{{ auth.user?.name }}</h2>
             <p class="subtitle">{{ profile.headline || 'Add a headline' }}</p>
           </div>
           <div class="entry-actions">

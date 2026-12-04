@@ -5,7 +5,7 @@ Track your job applications and keep your profile in one place. The app has two 
 - **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there. From a job description, the app can generate a tailored CV and cover letter as PDFs.
 - **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
 
-Stack: **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
+Stack: **TypeScript** throughout, **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
 
 ```
 vue-node-app/
@@ -15,7 +15,8 @@ vue-node-app/
 
 ## Getting started
 
-Requires MongoDB running locally (default `mongodb://127.0.0.1:27017/vue-node-app`).
+Requires **Node.js 22.18 or newer** (the server runs its TypeScript files directly with Node's built-in type stripping)
+and MongoDB running locally (default `mongodb://127.0.0.1:27017/vue-node-app`).
 
 ```bash
 cp server/.env.example server/.env   # then set JWT_SECRET
@@ -59,7 +60,7 @@ The key stays on the server; the browser never sees it.
 
 ### How it works
 
-- `POST /api/documents/:id/analyze` sends the file to Claude ([server/src/llm/cvAnalyzer.js](server/src/llm/cvAnalyzer.js)).
+- `POST /api/documents/:id/analyze` sends the file to Claude ([server/src/llm/cvAnalyzer.ts](server/src/llm/cvAnalyzer.ts)).
   PDFs are sent as documents (Claude reads layout and text); DOCX is converted to text with `mammoth`.
 - The response is forced into a fixed JSON schema (structured outputs, defined with Zod), so it always matches the
   profile fields. Each entry is then validated with the same rules as manual input; invalid dates or links are cleared.
@@ -112,8 +113,8 @@ data. Still, read a generated document before you send it.
 About me (import from your CV if it's empty). Each document is one Claude request, typically a few cents with
 Claude Opus 5.5.
 
-Implementation: [server/src/llm/documentGenerator.js](server/src/llm/documentGenerator.js) (content) and
-[server/src/services/pdf.js](server/src/services/pdf.js) (PDF layout with pdfkit; the DejaVu Sans font is
+Implementation: [server/src/llm/documentGenerator.ts](server/src/llm/documentGenerator.ts) (content) and
+[server/src/services/pdf.ts](server/src/services/pdf.ts) (PDF layout with pdfkit; the DejaVu Sans font is
 embedded so all Latin-based languages render, including ç, ğ, ı, ş, ü, ß, ł).
 
 ## Company information
@@ -135,7 +136,7 @@ button.
   The application's role, location and job link are passed along to help pick the right company. The result is
   saved, so reopening is instant; **Refresh** researches again.
 
-How it works ([server/src/llm/companyResearch.js](server/src/llm/companyResearch.js)):
+How it works ([server/src/llm/companyResearch.ts](server/src/llm/companyResearch.ts)):
 
 1. **Research:** Claude uses Anthropic's server-side **web search** tool (up to 8 searches) and writes research
    notes. The source links shown are taken from the actual search results and citations, never from the model's
@@ -276,6 +277,21 @@ no extra permissions and set it in `server/.env`:
 GITHUB_TOKEN=github_pat_...
 ```
 
+## TypeScript
+
+Both apps are written in strict TypeScript.
+
+```bash
+npm run typecheck   # type-check server (tsc) and client (vue-tsc)
+```
+
+- **Server:** there is no build step. Node runs `src/**/*.ts` directly (type stripping), and Vitest runs the tests in
+  TypeScript too. `tsc` only checks types (`noEmit`). Because types are stripped rather than compiled, the server
+  uses only erasable syntax (`erasableSyntaxOnly`): no `enum`, no namespaces with values, no constructor parameter
+  properties. Imports use the `.ts` extension.
+- **Client:** Vite compiles the TypeScript; `npm run build` runs `vue-tsc` first, so the build fails on type errors.
+  API response types live in [client/src/types.ts](client/src/types.ts).
+
 ## Tests
 
 The backend has unit and API tests ([Vitest](https://vitest.dev) + [Supertest](https://github.com/ladjs/supertest)) in `server/test/`:
@@ -296,7 +312,7 @@ npm run test:watch -w server   # re-run on file changes
 - **MongoDB binary:** if MongoDB is installed locally (e.g. via Homebrew), its `mongod` is reused. Otherwise
   mongodb-memory-server downloads one on the first run.
 - **Coverage:** the minimum is 60% for lines, statements, functions and branches, enforced in
-  [server/vitest.config.js](server/vitest.config.js). The HTML report is written to `server/coverage/`.
+  [server/vitest.config.ts](server/vitest.config.ts). The HTML report is written to `server/coverage/`.
 
 ## Production
 
@@ -349,14 +365,14 @@ Authenticated routes need `Authorization: Bearer <token>`. Passwords are hashed 
 ### Profile sections
 
 `:section` is one of `experiences`, `education`, `projects`. Fields are defined in
-[server/src/models/sections.js](server/src/models/sections.js) (validation) and
-[client/src/sections.js](client/src/sections.js) (form labels and display). To add a field, add it to both.
+[server/src/models/sections.ts](server/src/models/sections.ts) (validation) and
+[client/src/sections.ts](client/src/sections.ts) (form labels and display). To add a field, add it to both.
 Dates are `YYYY-MM` strings; an empty `endDate` means "current / ongoing".
 
 ### Applications
 
-Fields are defined in [server/src/models/Application.js](server/src/models/Application.js) and
-[client/src/applications.js](client/src/applications.js). Dates are `YYYY-MM-DD`; salaries are yearly gross
+Fields are defined in [server/src/models/Application.ts](server/src/models/Application.ts) and
+[client/src/applications.ts](client/src/applications.ts). Dates are `YYYY-MM-DD`; salaries are yearly gross
 amounts in the application's currency. Status is one of `to_apply`, `applied`, `interviewing`, `offer`,
 `accepted`, `rejected`, `withdrawn`.
 

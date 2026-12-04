@@ -1,0 +1,48 @@
+import { auth, clearSession } from './auth.js';
+
+async function send(path, options = {}) {
+  const headers = { ...options.headers };
+  if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
+  const res = await fetch(`/api${path}`, { ...options, headers });
+  if (res.status === 401 && auth.token) clearSession(); // token expired or invalid
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  return res;
+}
+
+async function request(path, options = {}) {
+  const res = await send(path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...options.headers },
+  });
+  return res.status === 204 ? null : res.json();
+}
+
+const json = (method, path, body) => request(path, { method, body: JSON.stringify(body) });
+
+export const api = {
+  health: () => request('/health'),
+
+  register: (name, email, password) => json('POST', '/auth/register', { name, email, password }),
+  login: (email, password) => json('POST', '/auth/login', { email, password }),
+  me: () => request('/auth/me'),
+
+  getProfile: () => request('/profile'),
+  updateProfile: (data) => json('PUT', '/profile', data),
+  addEntry: (section, data) => json('POST', `/profile/${section}`, data),
+  updateEntry: (section, id, data) => json('PUT', `/profile/${section}/${id}`, data),
+  deleteEntry: (section, id) => request(`/profile/${section}/${id}`, { method: 'DELETE' }),
+
+  listDocuments: () => request('/documents'),
+  uploadDocument: (file, type, label) => {
+    const form = new FormData();
+    form.append('type', type);
+    form.append('label', label);
+    form.append('file', file); // file last so text fields are parsed first
+    return send('/documents', { method: 'POST', body: form }).then((r) => r.json());
+  },
+  updateDocument: (id, data) => json('PATCH', `/documents/${id}`, data),
+  deleteDocument: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
+  // Files need the auth header, so fetch them as a blob instead of a plain link
+  documentBlob: (id, download = false) =>
+    send(`/documents/${id}/file${download ? '?download' : ''}`).then((r) => r.blob()),
+};

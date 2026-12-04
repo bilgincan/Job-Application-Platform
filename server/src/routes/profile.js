@@ -1,0 +1,84 @@
+import { Router } from 'express';
+import mongoose from 'mongoose';
+import Profile from '../models/Profile.js';
+import { SECTIONS, cleanEntry } from '../models/sections.js';
+import { requireAuth } from '../middleware/auth.js';
+
+const router = Router();
+router.use(requireAuth);
+
+const h = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+
+// Every user has exactly one profile; create it on first access.
+const getProfile = (userId) =>
+  Profile.findOneAndUpdate(
+    { user: userId },
+    { $setOnInsert: { user: userId } },
+    { upsert: true, returnDocument: 'after' }
+  );
+
+// Newest first; entries without an end date (ongoing) come first.
+const byDateDesc = (a, b) =>
+  (b.endDate || '9999-99').localeCompare(a.endDate || '9999-99') ||
+  (b.startDate || '').localeCompare(a.startDate || '');
+
+function present(profile) {
+  const json = profile.toJSON();
+  for (const s of Object.keys(SECTIONS)) json[s].sort(byDateDesc);
+  return json;
+}
+
+function checkSection(req, res, next) {
+  if (!SECTIONS[req.params.section]) return res.status(404).json({ error: 'Unknown section' });
+  next();
+}
+
+router.get('/', h(async (req, res) => {
+  res.json(present(await getProfile(req.userId)));
+}));
+
+// Update the free-text header fields
+router.put('/', h(async (req, res) => {
+  const headline = String(req.body?.headline ?? '').trim().slice(0, 200);
+  const summary = String(req.body?.summary ?? '').trim().slice(0, 5000);
+  const profile = await getProfile(req.userId);
+  profile.set({ headline, summary });
+  await profile.save();
+  res.json(present(profile));
+}));
+
+router.post('/:section', checkSection, h(async (req, res) => {
+  const { section } = req.params;
+  const { data, error } = cleanEntry(section, req.body);
+  if (error) return res.status(400).json({ error });
+  const profile = await getProfile(req.userId);
+  profile[section].push(data);
+  await profile.save();
+  res.status(201).json(profile[section].at(-1));
+}));
+
+router.put('/:section/:entryId', checkSection, h(async (req, res) => {
+  const { section, entryId } = req.params;
+  if (!mongoose.isValidObjectId(entryId)) return res.status(404).json({ error: 'Entry not found' });
+  const { data, error } = cleanEntry(section, req.body);
+  if (error) return res.status(400).json({ error });
+  const profile = await getProfile(req.userId);
+  const entry = profile[section].id(entryId);
+  if (!entry) return res.status(404).json({ error: 'Entry not found' });
+  entry.set(data);
+  await profile.save();
+  res.json(entry);
+}));
+
+router.delete('/:section/:entryId', checkSection, h(async (req, res) => {
+  const { section, entryId } = req.params;
+  if (!mongoose.isValidObjectId(entryId)) return res.status(404).json({ error: 'Entry not found' });
+  const profile = await getProfile(req.userId);
+  const entry = profile[section].id(entryId);
+  if (!entry) return res.status(404).json({ error: 'Entry not found' });
+  entry.deleteOne();
+  await profile.save();
+  res.status(204).end();
+}));
+
+export default router;

@@ -1,9 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed } from 'vue';
-import { api } from '../api.js';
-import { setSession } from '../auth.js';
+import { api } from '../api.ts';
+import { setSession } from '../auth.ts';
+import { errorMessage } from '../fields.ts';
 
-const mode = ref('login'); // 'login' | 'register'
+const mode = ref<'login' | 'register'>('login');
 const name = ref('');
 const email = ref('');
 const password = ref('');
@@ -26,7 +27,7 @@ async function submit() {
       : await api.login(email.value, password.value);
     setSession(session);
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   } finally {
     loading.value = false;
   }

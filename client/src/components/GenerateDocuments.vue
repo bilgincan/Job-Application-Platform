@@ -1,46 +1,49 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
+import { api } from '../api.ts';
+import { errorMessage, type FormValues } from '../fields.ts';
+import type { DocumentType, LlmStatus, StoredDocument } from '../types.ts';
 
 // Shown under the job description in the application form.
-const props = defineProps({
-  values: { type: Object, required: true }, // live form values (company, position, jobDescription)
-  applicationId: { type: String, default: '' },
-});
+const props = withDefaults(defineProps<{
+  values: FormValues; // live form values (company, position, jobDescription)
+  applicationId?: string;
+}>(), { applicationId: '' });
 
-const llm = ref({ configured: true });
-const busy = ref(null); // 'cv' | 'cover_letter'
+const llm = ref<LlmStatus>({ configured: true });
+const busy = ref<DocumentType | null>(null);
 const error = ref('');
-const created = ref([]); // documents generated from this form
+const created = ref<StoredDocument[]>([]); // documents generated from this form
 
-const ready = computed(() => String(props.values.jobDescription || '').trim().length >= 50);
+const text = (key: string) => String(props.values[key] ?? '');
+const ready = computed(() => text('jobDescription').trim().length >= 50);
 
-async function generate(type) {
+async function generate(type: DocumentType) {
   error.value = '';
   busy.value = type;
   try {
     const doc = await api.generateDocument({
       type,
-      jobDescription: props.values.jobDescription,
-      company: props.values.company,
-      position: props.values.position,
+      jobDescription: text('jobDescription'),
+      company: text('company'),
+      position: text('position'),
       applicationId: props.applicationId || undefined,
     });
     created.value.unshift(doc);
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   } finally {
     busy.value = null;
   }
 }
 
-async function open(doc) {
+async function open(doc: StoredDocument) {
   const url = URL.createObjectURL(await api.documentBlob(doc.id));
   window.open(url, '_blank', 'noopener');
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-async function download(doc) {
+async function download(doc: StoredDocument) {
   const url = URL.createObjectURL(await api.documentBlob(doc.id, true));
   Object.assign(document.createElement('a'), { href: url, download: doc.originalName }).click();
   URL.revokeObjectURL(url);

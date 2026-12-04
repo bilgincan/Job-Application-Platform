@@ -1,30 +1,33 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { api } from '../api.js';
-import { STATUSES, statusInfo, formatDate } from '../applications.js';
+import { api } from '../api.ts';
+import { STATUSES, statusInfo, formatDate } from '../applications.ts';
+import { errorMessage } from '../fields.ts';
+import type { CompanyOverview } from '../types.ts';
 
-const props = defineProps({
-  name: { type: String, required: true },
-  applicationId: { type: String, default: '' }, // gives the research context (role, location, job link)
-  research: { type: Boolean, default: false }, // start research right away
-});
-const emit = defineEmits(['close']);
+const props = withDefaults(defineProps<{
+  name: string;
+  applicationId?: string; // gives the research context (role, location, job link)
+  research?: boolean; // start research right away
+}>(), { applicationId: '', research: false });
+const emit = defineEmits<{ close: [] }>();
 
-const data = ref(null);
+const data = ref<CompanyOverview | null>(null);
 const error = ref('');
 const researching = ref(false);
 const researchError = ref('');
 
 const info = computed(() => data.value?.profile?.info);
-const statusChips = computed(() =>
-  STATUSES.filter((s) => data.value?.byStatus[s.value]).map((s) => ({ ...s, count: data.value.byStatus[s.value] }))
-);
+const statusChips = computed(() => {
+  const byStatus = data.value?.byStatus ?? {};
+  return STATUSES.filter((s) => byStatus[s.value]).map((s) => ({ ...s, count: byStatus[s.value] ?? 0 }));
+});
 
 async function load() {
   try {
     data.value = await api.getCompany(props.name);
   } catch (e) {
-    error.value = e.message;
+    error.value = errorMessage(e);
   }
 }
 
@@ -33,16 +36,16 @@ async function research() {
   researchError.value = '';
   try {
     const { profile } = await api.researchCompany(props.name, props.applicationId);
-    data.value = { ...data.value, profile };
+    if (data.value) data.value = { ...data.value, profile };
   } catch (e) {
-    researchError.value = e.message;
+    researchError.value = errorMessage(e);
   } finally {
     researching.value = false;
   }
 }
 
-const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
-const monthLabel = (v) => {
+const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
+const monthLabel = (v: string) => {
   if (!/^\d{4}-\d{2}$/.test(v)) return v;
   const [y, m] = v.split('-').map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
@@ -142,15 +145,15 @@ onMounted(async () => {
               <h4>Talking points for your interview</h4>
               <ul class="points"><li v-for="t in info.talkingPoints" :key="t">{{ t }}</li></ul>
             </div>
-            <div v-if="data.profile.sources.length" class="jd">
+            <div v-if="data.profile?.sources.length" class="jd">
               <h4>Sources</h4>
               <ol class="sources">
-                <li v-for="s in data.profile.sources" :key="s.url">
+                <li v-for="s in data.profile?.sources" :key="s.url">
                   <a :href="s.url" target="_blank" rel="noopener">{{ s.title }}</a> <span class="meta">{{ host(s.url) }}</span>
                 </li>
               </ol>
             </div>
-            <p class="meta">Researched {{ new Date(data.profile.researchedAt).toLocaleString() }} with AI web search. Check important facts in the sources.</p>
+            <p class="meta">Researched {{ new Date(data.profile?.researchedAt ?? '').toLocaleString() }} with AI web search. Check important facts in the sources.</p>
           </template>
           <p v-else-if="!researching && data.aiConfigured && !researchError" class="empty">
             No information yet. Click “Extract information about the company” to search the web.

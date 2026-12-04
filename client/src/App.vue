@@ -1,21 +1,23 @@
-<script setup>
+<script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue';
-import { api } from './api.js';
-import { auth, clearSession } from './auth.js';
+import { api } from './api.ts';
+import { auth, clearSession } from './auth.ts';
 import AuthForm from './components/AuthForm.vue';
 import ProfileView from './components/ProfileView.vue';
 import ApplicationsView from './components/ApplicationsView.vue';
 
+type Section = 'applications' | 'about';
+
 // Top-level sections, kept in the URL hash so reload and back/forward work
-const SECTIONS = [
+const SECTIONS: { key: Section; label: string }[] = [
   { key: 'applications', label: 'My Applications' },
   { key: 'about', label: 'About me' },
 ];
-const fromHash = () => {
+const fromHash = (): Section => {
   const key = location.hash.replace(/^#\/?/, '');
-  return SECTIONS.some((s) => s.key === key) ? key : 'applications';
+  return SECTIONS.find((s) => s.key === key)?.key ?? 'applications';
 };
-const section = ref(fromHash());
+const section = ref<Section>(fromHash());
 const onHash = () => (section.value = fromHash());
 window.addEventListener('hashchange', onHash);
 onUnmounted(() => window.removeEventListener('hashchange', onHash));

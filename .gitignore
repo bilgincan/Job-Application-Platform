@@ -6,3 +6,5 @@ dist/
 server/uploads/
 .claude/
 coverage/
+.vite/
+*.tsbuildinfo

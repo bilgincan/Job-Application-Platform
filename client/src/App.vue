@@ -5,6 +5,7 @@ import { auth, clearSession } from './auth.ts';
 import AuthForm from './components/AuthForm.vue';
 import ProfileView from './components/ProfileView.vue';
 import ApplicationsView from './components/ApplicationsView.vue';
+import ThemeSwitch from './components/ThemeSwitch.vue';
 
 type Section = 'applications' | 'about';
 
@@ -48,7 +49,10 @@ onMounted(async () => {
   <main class="container">
     <header>
       <h1>Job Applications</h1>
-      <span class="badge" :class="status === 'ok' ? 'ok' : 'bad'">API: {{ status }}</span>
+      <div class="header-tools">
+        <ThemeSwitch />
+        <span class="badge" :class="status === 'ok' ? 'ok' : 'bad'">API: {{ status }}</span>
+      </div>
     </header>
 
     <template v-if="auth.ready">

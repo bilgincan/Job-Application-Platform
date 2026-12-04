@@ -8,6 +8,7 @@ import { connectDB } from './db.js';
 import authRouter from './routes/auth.js';
 import profileRouter from './routes/profile.js';
 import documentsRouter from './routes/documents.js';
+import applicationsRouter from './routes/applications.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -26,6 +27,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRouter);
 app.use('/api/profile', profileRouter);
 app.use('/api/documents', documentsRouter);
+app.use('/api/applications', applicationsRouter);
 
 // In production, serve the built Vue app
 if (process.env.NODE_ENV === 'production') {

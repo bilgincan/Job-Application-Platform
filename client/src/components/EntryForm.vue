@@ -12,7 +12,7 @@ const emit = defineEmits(['submit', 'cancel']);
 const values = reactive({});
 const ongoing = reactive({});
 for (const f of props.fields) {
-  const v = props.initial?.[f.key];
+  const v = props.initial ? props.initial[f.key] : f.default;
   values[f.key] = f.type === 'tags' ? (v || []).join(', ') : (v ?? '');
   if (f.ongoing) ongoing[f.key] = !!props.initial && !v;
 }
@@ -44,20 +44,27 @@ async function submit() {
     <div class="grid">
       <div v-for="f in fields" :key="f.key" class="field" :class="{ half: f.half }">
         <label :for="`f-${uid}-${f.key}`">{{ f.label }}<em v-if="f.required"> *</em></label>
-        <textarea v-if="f.type === 'textarea'" :id="`f-${uid}-${f.key}`" v-model="values[f.key]" rows="4" :placeholder="f.placeholder" />
+        <textarea v-if="f.type === 'textarea'" :id="`f-${uid}-${f.key}`" v-model="values[f.key]" :rows="f.rows || 4" :placeholder="f.placeholder" />
         <select v-else-if="f.type === 'select'" :id="`f-${uid}-${f.key}`" v-model="values[f.key]">
-          <option v-for="o in f.options" :key="o" :value="o">{{ o || '—' }}</option>
+          <option
+            v-for="o in f.options"
+            :key="o.value ?? o"
+            :value="o.value ?? o"
+          >{{ o.label ?? (o || '—') }}</option>
         </select>
         <input
           v-else
           :id="`f-${uid}-${f.key}`"
           v-model="values[f.key]"
-          :type="f.type === 'month' || f.type === 'url' ? f.type : 'text'"
+          :type="['month', 'url', 'date', 'number'].includes(f.type) ? f.type : 'text'"
           :placeholder="f.type === 'month' ? 'YYYY-MM' : f.placeholder"
           :required="f.required"
+          :min="f.type === 'number' ? 0 : undefined"
+          :step="f.type === 'number' ? 'any' : undefined"
           :disabled="f.ongoing && ongoing[f.key]"
         />
         <small v-if="f.type === 'tags'">Separate with commas</small>
+        <small v-else-if="f.hint">{{ f.hint }}</small>
         <label v-if="f.ongoing" class="check">
           <input type="checkbox" v-model="ongoing[f.key]" />
           {{ f.ongoing }}

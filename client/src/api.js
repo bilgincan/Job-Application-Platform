@@ -32,6 +32,12 @@ export const api = {
   updateEntry: (section, id, data) => json('PUT', `/profile/${section}/${id}`, data),
   deleteEntry: (section, id) => request(`/profile/${section}/${id}`, { method: 'DELETE' }),
 
+  listApplications: () => request('/applications'),
+  addApplication: (data) => json('POST', '/applications', data),
+  updateApplication: (id, data) => json('PUT', `/applications/${id}`, data),
+  setApplicationStatus: (id, status) => json('PATCH', `/applications/${id}/status`, { status }),
+  deleteApplication: (id) => request(`/applications/${id}`, { method: 'DELETE' }),
+
   listDocuments: () => request('/documents'),
   uploadDocument: (file, type, label) => {
     const form = new FormData();

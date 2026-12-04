@@ -1,6 +1,7 @@
 // Field definitions for each profile section. Used to build the Mongoose
 // schemas and to whitelist/validate incoming data in the API.
 export const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/; // "YYYY-MM"
+export const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/; // "YYYY-MM-DD"
 
 export const SECTIONS = {
   experiences: {
@@ -33,9 +34,13 @@ export const SECTIONS = {
   },
 };
 
-/** Returns { data } with only known, cleaned fields, or { error }. */
+/** Cleans a profile section entry. Returns { data } or { error }. */
 export function cleanEntry(section, body = {}) {
-  const fields = SECTIONS[section];
+  return cleanFields(SECTIONS[section], body);
+}
+
+/** Returns { data } with only the given fields, cleaned and validated, or { error }. */
+export function cleanFields(fields, body = {}) {
   const data = {};
   for (const [key, def] of Object.entries(fields)) {
     let value = body[key];
@@ -47,11 +52,19 @@ export function cleanEntry(section, body = {}) {
     value = String(value ?? '').trim();
     if (!value) {
       if (def.required) return { error: `${key} is required` };
-      data[key] = '';
+      data[key] = def.type === 'number' ? null : def.default ?? '';
       continue;
     }
+    if (def.type === 'number') {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0 || (def.maxValue && n > def.maxValue)) return { error: `${key} must be a valid amount` };
+      data[key] = n;
+      continue;
+    }
+    if (def.enum && !def.enum.includes(value)) return { error: `${key} must be one of: ${def.enum.join(', ')}` };
     if (def.max && value.length > def.max) return { error: `${key} is too long` };
     if (def.type === 'month' && !MONTH_RE.test(value)) return { error: `${key} must be YYYY-MM` };
+    if (def.type === 'date' && !DATE_RE.test(value)) return { error: `${key} must be YYYY-MM-DD` };
     if (def.type === 'url' && !/^https?:\/\/\S+$/i.test(value)) return { error: `${key} must be an http(s) URL` };
     data[key] = value;
   }

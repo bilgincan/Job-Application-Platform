@@ -1,9 +1,8 @@
 import fs from 'node:fs/promises';
 import mammoth from 'mammoth';
 import { z } from 'zod';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import type { BetaContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
-import { getClient, LlmError, type TokenUsage } from './client.ts';
+import { getClient, LlmError, notConfigured } from './client.ts';
+import type { ContentPart, TokenUsage } from './types.ts';
 import { config } from '../config.ts';
 
 // Shape Claude must return. Field names match the profile sections
@@ -68,11 +67,11 @@ const MIME = {
   txt: 'text/plain',
 };
 
-/** Turn a stored file into the content blocks Claude reads. */
-async function toContentBlocks(filePath: string, mimeType: string): Promise<BetaContentBlockParam[]> {
+/** Turn a stored file into content the model reads. */
+async function toContentParts(filePath: string, mimeType: string): Promise<ContentPart[]> {
   if (mimeType === MIME.pdf) {
     const data = (await fs.readFile(filePath)).toString('base64');
-    return [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } }];
+    return [{ type: 'pdf', data }];
   }
   let text: string;
   if (mimeType === MIME.docx) text = (await mammoth.extractRawText({ path: filePath })).value;
@@ -80,7 +79,7 @@ async function toContentBlocks(filePath: string, mimeType: string): Promise<Beta
   else throw new LlmError('Only PDF, DOCX and TXT files can be analyzed. Please upload your CV as PDF.');
 
   if (!text.trim()) throw new LlmError('No text could be read from this file.');
-  return [{ type: 'document', source: { type: 'text', media_type: 'text/plain', data: text } }];
+  return [{ type: 'document', text }];
 }
 
 export interface CvAnalysis {
@@ -90,44 +89,30 @@ export interface CvAnalysis {
 }
 
 /**
- * Sends the CV to Claude and returns profile data in the profile's format.
+ * Sends the CV to the model and returns profile data in the profile's format.
  * Nothing is saved here; the user reviews the result first.
  */
 export async function analyzeCv(filePath: string, mimeType: string): Promise<CvAnalysis> {
   const client = getClient();
-  if (!client) {
-    throw new LlmError('AI features are not configured. Set ANTHROPIC_API_KEY in server/.env and restart the server.', 503);
-  }
+  if (!client) throw notConfigured('analyze CVs');
 
-  const response = await client.beta.messages.parse({
-    model: config.llmModel,
-    max_tokens: 16000,
-    // If a safety classifier declines, retry on a fallback model chosen by the API
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: config.llmEffort, format: betaZodOutputFormat(CvProfileSchema) },
+  const result = await client.generateStructured({
     system: SYSTEM_PROMPT,
-    messages: [
-      {
-        role: 'user',
-        content: [...(await toContentBlocks(filePath, mimeType)), { type: 'text', text: 'Extract the profile data from this CV.' }],
-      },
-    ],
+    content: [...(await toContentParts(filePath, mimeType)), { type: 'text', text: 'Extract the profile data from this CV.' }],
+    schema: CvProfileSchema,
+    schemaName: 'cv_profile',
+    maxTokens: 16000,
+    effort: config.llmEffort,
   });
 
-  if (response.stop_reason === 'refusal') {
+  if (result.stopReason === 'refusal') {
     throw new LlmError('The AI declined to analyze this document.', 422);
   }
-  if (response.stop_reason === 'max_tokens') {
+  if (result.stopReason === 'max_tokens') {
     throw new LlmError('The CV was too long to analyze in one go.', 422);
   }
-  if (!response.parsed_output) {
+  if (!result.output) {
     throw new LlmError('The AI response could not be read. Please try again.', 502);
   }
-
-  return {
-    profile: response.parsed_output,
-    model: response.model,
-    usage: { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens },
-  };
+  return { profile: result.output, model: result.model, usage: result.usage };
 }

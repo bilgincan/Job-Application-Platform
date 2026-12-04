@@ -1,7 +1,6 @@
 import path from 'node:path';
 import type { SignOptions } from 'jsonwebtoken';
-
-export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+import { LLM_PROVIDERS, type Effort, type LlmProvider } from './llm/types.ts';
 
 const serverRoot = path.resolve(import.meta.dirname, '..');
 
@@ -11,14 +10,33 @@ if (!jwtSecret) {
   process.exit(1);
 }
 
+const llmProvider = (process.env.LLM_PROVIDER || 'anthropic').trim().toLowerCase() as LlmProvider;
+if (!LLM_PROVIDERS.includes(llmProvider)) {
+  console.error(`LLM_PROVIDER must be one of: ${LLM_PROVIDERS.join(', ')} (got "${process.env.LLM_PROVIDER}").`);
+  process.exit(1);
+}
+
+/** Model used when LLM_MODEL is not set. */
+export const DEFAULT_MODELS: Record<LlmProvider, string> = {
+  anthropic: 'claude-opus-5-5',
+  openai: 'gpt-5',
+  gemini: 'gemini-2.5-pro',
+  ollama: 'llama3.1',
+};
+
 export const config = {
   port: Number(process.env.PORT) || 3000,
   mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/vue-node-app',
   jwtSecret,
   jwtExpiresIn: (process.env.JWT_EXPIRES_IN || '7d') as NonNullable<SignOptions['expiresIn']>,
-  // LLM (Anthropic Claude). AI features are disabled when no key is set.
+  // LLM. AI features are disabled when the selected provider has no key (Ollama needs none).
+  llmProvider,
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
-  llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
+  openaiApiKey: process.env.OPENAI_API_KEY || '',
+  openaiBaseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1', // or another server with the same API
+  geminiApiKey: process.env.GEMINI_API_KEY || '',
+  ollamaUrl: process.env.OLLAMA_URL || 'http://127.0.0.1:11434',
+  llmModel: process.env.LLM_MODEL || DEFAULT_MODELS[llmProvider],
   llmEffort: (process.env.LLM_EFFORT || 'medium') as Effort,
   // Optional GitHub token for the repo import (raises the rate limit; no scopes needed)
   githubToken: process.env.GITHUB_TOKEN || '',

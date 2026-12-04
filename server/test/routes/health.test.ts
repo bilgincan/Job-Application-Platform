@@ -12,7 +12,7 @@ describe('health and status endpoints', () => {
 
   it('reports whether AI is configured without exposing the key', async () => {
     const res = await api().get('/api/llm/status');
-    expect(res.body).toEqual({ configured: true, model: 'claude-opus-5-5' });
+    expect(res.body).toEqual({ configured: true, provider: 'anthropic', model: 'claude-opus-5-5' });
     expect(JSON.stringify(res.body)).not.toContain('sk-ant');
   });
 });

@@ -1,8 +1,6 @@
 import { z } from 'zod';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import type Anthropic from '@anthropic-ai/sdk';
-import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
-import { getClient, LlmError, type TokenUsage } from './client.ts';
+import { getClient, LlmError, notConfigured } from './client.ts';
+import type { LLMClient, TokenUsage } from './types.ts';
 import { config } from '../config.ts';
 import type { ParsedEmail } from '../services/gmail.ts';
 
@@ -60,19 +58,18 @@ function formatEmail(e: ParsedEmail): string {
   return `<email id="${e.id}">\nFrom: ${e.from}\nDate: ${e.date.toISOString().slice(0, 10)}\nSubject: ${e.subject}\n\n${body}\n</email>`;
 }
 
-async function classifyBatch(client: Anthropic, emails: ParsedEmail[]): Promise<{ results: EmailClassification[]; usage: BetaUsage }> {
-  const response = await client.beta.messages.parse({
-    model: config.llmModel,
-    max_tokens: 16000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: config.llmEmailEffort, format: betaZodOutputFormat(ResultSchema) },
+async function classifyBatch(client: LLMClient, emails: ParsedEmail[]): Promise<{ results: EmailClassification[]; usage: TokenUsage }> {
+  const result = await client.generateStructured({
     system: SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: `Classify these ${emails.length} emails.\n\n${emails.map(formatEmail).join('\n\n')}` }],
+    content: `Classify these ${emails.length} emails.\n\n${emails.map(formatEmail).join('\n\n')}`,
+    schema: ResultSchema,
+    schemaName: 'email_classification',
+    maxTokens: 16000,
+    effort: config.llmEmailEffort,
   });
-  if (response.stop_reason === 'refusal') return { results: [], usage: response.usage }; // retried on next sync
-  if (!response.parsed_output) throw new LlmError('The AI response for some emails could not be read.', 502);
-  return { results: response.parsed_output.results, usage: response.usage };
+  if (result.stopReason === 'refusal') return { results: [], usage: result.usage }; // retried on next sync
+  if (!result.output) throw new LlmError('The AI response for some emails could not be read.', 502);
+  return { results: result.output.results, usage: result.usage };
 }
 
 /**
@@ -81,7 +78,7 @@ async function classifyBatch(client: Anthropic, emails: ParsedEmail[]): Promise<
  */
 export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map<string, EmailClassification>; usage: TokenUsage }> {
   const client = getClient();
-  if (!client) throw new LlmError('AI is not configured. Set ANTHROPIC_API_KEY in server/.env to analyze emails.', 503);
+  if (!client) throw notConfigured('analyze emails');
 
   const batches: ParsedEmail[][] = [];
   for (let i = 0; i < emails.length; i += BATCH_SIZE) batches.push(emails.slice(i, i + BATCH_SIZE));
@@ -94,8 +91,8 @@ export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map
     while (next < batches.length) {
       const batch = batches[next++];
       const { results, usage: u } = await classifyBatch(client!, batch);
-      usage.inputTokens += u.input_tokens;
-      usage.outputTokens += u.output_tokens;
+      usage.inputTokens += u.inputTokens;
+      usage.outputTokens += u.outputTokens;
       for (const r of results) if (known.has(r.id)) byId.set(r.id, r);
     }
   }

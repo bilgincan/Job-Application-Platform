@@ -1,13 +1,12 @@
 import { z } from 'zod';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import type { BetaContentBlock, BetaMessage, BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
-import { getClient, LlmError, type TokenUsage } from './client.ts';
+import { getClient, LlmError, notConfigured } from './client.ts';
+import type { Source, TokenUsage } from './types.ts';
 import { config } from '../config.ts';
 
-// Step 1: Claude researches with the server-side web search tool and writes notes.
+// Step 1: the model researches with the provider's web search and writes notes.
 // Step 2: a second call (no tools) turns the notes into fixed fields with structured output.
 // Two steps because web search answers carry citations, which can't be combined
-// with structured output in one request.
+// with structured output in one request (and not every provider allows both at once).
 
 const CompanyInfoSchema = z.object({
   overview: z.string().describe('2-4 sentences: what the company does and for whom'),
@@ -26,10 +25,7 @@ const CompanyInfoSchema = z.object({
 });
 
 export type CompanyInfo = z.infer<typeof CompanyInfoSchema>;
-export interface Source {
-  url: string;
-  title: string;
-}
+export type { Source };
 
 /** What is known about the application, to tell same-named companies apart. */
 export interface CompanyContext {
@@ -52,7 +48,7 @@ Rules:
 const STRUCTURE_PROMPT = `Convert research notes about a company into the given JSON fields.
 Use only information from the notes. Leave a field as "" (or an empty list) when the notes don't cover it. Do not add facts.`;
 
-const MAX_CONTINUES = 3;
+const MAX_SEARCHES = 8;
 
 function contextLines({ name, position, location, jobUrl }: CompanyContext): string {
   return [
@@ -61,22 +57,6 @@ function contextLines({ name, position, location, jobUrl }: CompanyContext): str
     location && `Job location: ${location}`,
     jobUrl && `Job posting: ${jobUrl}`,
   ].filter(Boolean).join('\n');
-}
-
-/** Collect sources from the actual search results and citations (never from model-written text). */
-function collectSources(content: BetaContentBlock[]): Source[] {
-  const cited = new Map<string, string>();
-  const found = new Map<string, string>();
-  for (const block of content) {
-    if (block.type === 'text') {
-      for (const c of block.citations || []) if ('url' in c && c.url) cited.set(c.url, c.title || c.url);
-    }
-    if (block.type === 'web_search_tool_result' && Array.isArray(block.content)) {
-      for (const r of block.content) if (r.url) found.set(r.url, r.title || r.url);
-    }
-  }
-  const list = cited.size ? cited : found;
-  return [...list].slice(0, 10).map(([url, title]) => ({ url, title }));
 }
 
 export interface CompanyResearchResult {
@@ -89,60 +69,42 @@ export interface CompanyResearchResult {
 
 export async function researchCompany(context: CompanyContext): Promise<CompanyResearchResult> {
   const client = getClient();
-  if (!client) throw new LlmError('AI is not configured. Set ANTHROPIC_API_KEY in server/.env to research companies.', 503);
+  if (!client) throw notConfigured('research companies');
 
-  // ---- Step 1: research with web search (resume if the server-side loop pauses)
-  const messages: BetaMessageParam[] = [{ role: 'user', content: `Research this company.\n\n${contextLines(context)}` }];
-  const content: BetaContentBlock[] = [];
-  const responses: BetaMessage[] = [];
-  for (let i = 0; i <= MAX_CONTINUES; i++) {
-    const response = await client.beta.messages.create({
-      model: config.llmModel,
-      max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: config.llmEffort },
-      system: RESEARCH_PROMPT,
-      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 8 }],
-      messages,
-    });
-    content.push(...response.content);
-    responses.push(response);
-    if (response.stop_reason !== 'pause_turn') break;
-    messages.push({ role: 'assistant', content: response.content }); // resume where the server left off
-  }
-  if (responses.at(-1)?.stop_reason === 'refusal') throw new LlmError('The AI declined to research this company.', 422);
+  // ---- Step 1: research with web search
+  const research = await client.webResearch({
+    system: RESEARCH_PROMPT,
+    prompt: `Research this company.\n\n${contextLines(context)}`,
+    maxSearches: MAX_SEARCHES,
+    maxTokens: 16000,
+    effort: config.llmEffort,
+  });
+  if (research.stopReason === 'refusal') throw new LlmError('The AI declined to research this company.', 422);
 
-  const searchErrors = content.flatMap((b) =>
-    b.type === 'web_search_tool_result' && !Array.isArray(b.content) ? [b.content?.error_code] : []
-  );
-  const notes = content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim();
+  const notes = research.text.trim();
   if (!notes) {
-    const hint = searchErrors.length ? ` (web search error: ${searchErrors.join(', ')})` : '';
+    const hint = research.searchErrors.length ? ` (web search error: ${research.searchErrors.join(', ')})` : '';
     throw new LlmError(`No information could be gathered about this company${hint}.`, 502);
   }
-  const sources = collectSources(content);
 
   // ---- Step 2: structure the notes
-  const structured = await client.beta.messages.parse({
-    model: config.llmModel,
-    max_tokens: 8000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: 'low', format: betaZodOutputFormat(CompanyInfoSchema) },
+  const structured = await client.generateStructured({
     system: STRUCTURE_PROMPT,
-    messages: [{ role: 'user', content: `${contextLines(context)}\n\n<research_notes>\n${notes}\n</research_notes>` }],
+    content: `${contextLines(context)}\n\n<research_notes>\n${notes}\n</research_notes>`,
+    schema: CompanyInfoSchema,
+    schemaName: 'company_info',
+    maxTokens: 8000,
+    effort: 'low',
   });
-  if (!structured.parsed_output) throw new LlmError('The research result could not be read. Please try again.', 502);
+  if (!structured.output) throw new LlmError('The research result could not be read. Please try again.', 502);
 
-  const info = structured.parsed_output;
+  const info = structured.output;
   if (info.website && !/^https?:\/\//i.test(info.website)) info.website = '';
   info.recentNews = info.recentNews.slice(0, 5);
 
-  const usage = [...responses, structured].reduce<TokenUsage>(
-    (u, r) => ({ inputTokens: u.inputTokens + r.usage.input_tokens, outputTokens: u.outputTokens + r.usage.output_tokens }),
-    { inputTokens: 0, outputTokens: 0 }
-  );
-  const searches = content.filter((b) => b.type === 'server_tool_use' && b.name === 'web_search').length;
-  return { info, sources, model: structured.model, usage, searches };
+  const usage: TokenUsage = {
+    inputTokens: research.usage.inputTokens + structured.usage.inputTokens,
+    outputTokens: research.usage.outputTokens + structured.usage.outputTokens,
+  };
+  return { info, sources: research.sources, model: structured.model, usage, searches: research.searches };
 }

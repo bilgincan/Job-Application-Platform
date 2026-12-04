@@ -108,7 +108,7 @@ onMounted(() => {
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }} <button class="link inline" @click="notice = ''">Dismiss</button></p>
     <p v-if="!llm.configured" class="ai-off">
-      ✨ AI CV import is off. Add an Anthropic API key to <code>server/.env</code> to fill “About me” from a CV (see README).
+      ✨ AI CV import is off. Set up an AI provider in <code>server/.env</code> to fill “About me” from a CV (see README).
     </p>
 
     <div v-for="t in TYPES" :key="t.key" class="doc-group">
@@ -154,7 +154,7 @@ onMounted(() => {
             v-if="doc.type === 'cv' && ANALYZABLE.includes(doc.mimeType)"
             class="ai-btn"
             :disabled="!llm.configured"
-            :title="llm.configured ? 'Read this CV with AI and fill your About me section' : 'Set ANTHROPIC_API_KEY in server/.env to enable'"
+            :title="llm.configured ? 'Read this CV with AI and fill your About me section' : 'Set up an AI provider in server/.env to enable'"
             @click="importing = doc"
           >✨ Fill About me</button>
           <button class="link inline" @click="open(doc)">View</button>

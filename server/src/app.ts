@@ -27,7 +27,7 @@ app.get('/api/health', (req, res) => {
 
 // Tells the client whether AI features can be used (never exposes the key)
 app.get('/api/llm/status', (req, res) => {
-  res.json({ configured: llmConfigured(), model: config.llmModel });
+  res.json({ configured: llmConfigured(), provider: config.llmProvider, model: config.llmModel });
 });
 
 app.use('/api/auth', authRouter);

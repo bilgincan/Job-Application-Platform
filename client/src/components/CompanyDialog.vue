@@ -103,7 +103,7 @@ onMounted(async () => {
           </div>
 
           <p v-if="!data.aiConfigured" class="ai-off">
-            ✨ Company research needs AI. Add an Anthropic API key to <code>server/.env</code> (see README).
+            ✨ Company research needs AI. Set up an AI provider in <code>server/.env</code> (see README).
           </p>
           <div v-if="researching" class="analyzing">
             <span class="spinner" aria-hidden="true" />

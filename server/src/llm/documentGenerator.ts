@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import { getClient, LlmError, type TokenUsage } from './client.ts';
+import { getClient, LlmError, notConfigured } from './client.ts';
+import type { TokenUsage } from './types.ts';
 import { config } from '../config.ts';
 import type { DocumentType } from '../models/Document.ts';
 import type { EducationEntry, ExperienceEntry, ProjectEntry } from '../models/sections.ts';
 
-// Claude decides what to include and writes tailored text. Facts (employers,
+// The model decides what to include and writes tailored text. Facts (employers,
 // titles, schools, degrees, dates, links) are never taken from the model: it
 // refers to profile entries by id and the server fills in the real values.
 
@@ -116,39 +116,32 @@ export async function generateDocumentContent<T extends DocumentType>(
   user: { name: string }
 ): Promise<GeneratedContent<ContentFor<T>>> {
   const client = getClient();
-  if (!client) throw new LlmError('AI is not configured. Set ANTHROPIC_API_KEY in server/.env to generate documents.', 503);
+  if (!client) throw notConfigured('generate documents');
   assertProfileUsable(profile);
 
-  const format = type === 'cv' ? betaZodOutputFormat(CvSchema) : betaZodOutputFormat(CoverLetterSchema);
+  // ContentFor<T> picks the schema's type, but TypeScript can't relate a runtime check to T
+  const schema = (type === 'cv' ? CvSchema : CoverLetterSchema) as unknown as z.ZodType<ContentFor<T>>;
   const task = type === 'cv'
     ? 'Write a one- to two-page CV tailored to this job.'
     : 'Write a one-page cover letter for this job (about 250-400 words).';
-  const response = await client.beta.messages.parse({
-    model: config.llmModel,
-    max_tokens: 16000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: config.llmEffort, format },
+  const result = await client.generateStructured({
     system: SYSTEM,
-    messages: [{
-      role: 'user',
-      content: [
-        `${task}`,
-        `<job company="${job.company}" position="${job.position}">\n${job.jobDescription}\n</job>`,
-        `<profile>\n${JSON.stringify(profileForPrompt(profile, user), null, 2)}\n</profile>`,
-      ].join('\n\n'),
-    }],
+    content: [
+      `${task}`,
+      `<job company="${job.company}" position="${job.position}">\n${job.jobDescription}\n</job>`,
+      `<profile>\n${JSON.stringify(profileForPrompt(profile, user), null, 2)}\n</profile>`,
+    ].join('\n\n'),
+    schema,
+    schemaName: type === 'cv' ? 'cv' : 'cover_letter',
+    maxTokens: 16000,
+    effort: config.llmEffort,
   });
 
-  if (response.stop_reason === 'refusal') throw new LlmError('The AI declined to write this document.', 422);
-  if (response.stop_reason === 'max_tokens') throw new LlmError('The document came out too long. Please try again.', 422);
-  if (!response.parsed_output) throw new LlmError('The AI response could not be read. Please try again.', 502);
+  if (result.stopReason === 'refusal') throw new LlmError('The AI declined to write this document.', 422);
+  if (result.stopReason === 'max_tokens') throw new LlmError('The document came out too long. Please try again.', 422);
+  if (!result.output) throw new LlmError('The AI response could not be read. Please try again.', 502);
 
-  return {
-    content: response.parsed_output as ContentFor<T>,
-    model: response.model,
-    usage: { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens },
-  };
+  return { content: result.output, model: result.model, usage: result.usage };
 }
 
 /** Join the model's selection with the real profile entries; unknown ids are dropped. */

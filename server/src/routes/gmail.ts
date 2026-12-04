@@ -12,7 +12,7 @@ import {
   gmailConfigured, buildAuthUrl, exchangeCode, refreshAccessToken, revokeToken, gmailApi, parseMessage, GmailError,
 } from '../services/gmail.ts';
 import { classifyEmails, type EmailClassification } from '../llm/emailClassifier.ts';
-import { llmConfigured, respondLlmError } from '../llm/client.ts';
+import { llmConfigured, notConfigured, respondLlmError } from '../llm/client.ts';
 import { suggest } from '../services/emailSuggestions.ts';
 
 const router = Router();
@@ -108,7 +108,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 router.post('/sync', h(async (req, res) => {
   const conn = await GmailConnection.findOne({ user: req.userId });
   if (!conn) return res.status(400).json({ error: 'Connect Gmail first.' });
-  if (!llmConfigured()) return res.status(503).json({ error: 'AI is not configured. Set ANTHROPIC_API_KEY in server/.env to analyze emails.' });
+  if (!llmConfigured()) return res.status(503).json({ error: notConfigured('analyze emails').message });
   if (syncing.has(req.userId)) return res.status(409).json({ error: 'A sync is already running.' });
   syncing.add(req.userId);
   try {

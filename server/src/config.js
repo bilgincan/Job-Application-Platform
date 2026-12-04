@@ -12,6 +12,8 @@ export const config = {
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
   llmEffort: process.env.LLM_EFFORT || 'medium', // low | medium | high | xhigh | max
+  // Optional GitHub token for the repo import (raises the rate limit; no scopes needed)
+  githubToken: process.env.GITHUB_TOKEN || '',
   uploadDir: path.resolve(serverRoot, process.env.UPLOAD_DIR || 'uploads'),
 };
 

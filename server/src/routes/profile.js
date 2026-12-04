@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import Profile from '../models/Profile.js';
 import { SECTIONS, cleanEntry } from '../models/sections.js';
 import { requireAuth } from '../middleware/auth.js';
+import { parseGithubUsername, fetchGithubRepos, GithubError } from '../services/github.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -45,6 +46,29 @@ router.put('/', h(async (req, res) => {
   profile.set({ headline, summary });
   await profile.save();
   res.json(present(profile));
+}));
+
+// Fetch public GitHub repos as project proposals (nothing is saved except the
+// username). Repos already in the profile (same URL) are flagged.
+router.post('/github/preview', h(async (req, res) => {
+  let username;
+  try {
+    username = parseGithubUsername(req.body?.github);
+    const result = await fetchGithubRepos(username);
+    const profile = await getProfile(req.userId);
+    profile.githubUsername = result.user.login;
+    await profile.save();
+
+    const existing = new Set(profile.projects.map((p) => p.url.toLowerCase().replace(/\/$/, '')));
+    const repos = result.repos.map((r) => ({
+      ...r,
+      meta: { ...r.meta, alreadyAdded: existing.has(r.project.url.toLowerCase()) },
+    }));
+    res.json({ user: result.user, repos });
+  } catch (err) {
+    if (err instanceof GithubError) return res.status(err.status).json({ error: err.message });
+    throw err;
+  }
 }));
 
 // Bulk import (used after CV analysis). mode "append" adds entries, "replace"

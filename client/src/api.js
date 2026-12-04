@@ -30,6 +30,8 @@ export const api = {
   analyzeDocument: (id) => json('POST', `/documents/${id}/analyze`, {}),
   importProfile: (data) => json('POST', '/profile/import', data),
 
+  githubPreview: (github) => json('POST', '/profile/github/preview', { github }),
+
   getProfile: () => request('/profile'),
   updateProfile: (data) => json('PUT', '/profile', data),
   addEntry: (section, data) => json('POST', `/profile/${section}`, data),

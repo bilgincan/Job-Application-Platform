@@ -22,6 +22,7 @@ const profileSchema = new mongoose.Schema(
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
     headline: { type: String, default: '', maxlength: 200 },
     summary: { type: String, default: '', maxlength: 5000 },
+    githubUsername: { type: String, default: '', maxlength: 39 },
     ...Object.fromEntries(Object.entries(SECTIONS).map(([name, fields]) => [name, [schemaFor(fields)]])),
   },
   { timestamps: true }

@@ -150,3 +150,23 @@ button.link.inline.small { font-size: 0.85rem; margin-top: 4px; }
 .mode legend { font-weight: 600; padding: 0 4px; }
 .mode label { display: flex; gap: 8px; align-items: center; }
 .mode input { width: auto; }
+
+/* GitHub import */
+.gh-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; background: #f8fafc; box-shadow: none; border: 1px solid var(--border); }
+.gh-bar p { margin: 2px 0 0; }
+.gh-bar a { color: var(--accent); }
+.gh-bar button { background: #24292f; white-space: nowrap; }
+.gh-form { display: flex; gap: 8px; margin-top: 14px; }
+.gh-form button { white-space: nowrap; background: #24292f; }
+.gh-user { display: flex; gap: 12px; align-items: center; margin: 16px 0 8px; }
+.gh-user img { border-radius: 50%; }
+.gh-user div { display: flex; flex-direction: column; }
+.gh-user a.meta { margin: 0; text-decoration: none; }
+.gh-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 0.85rem; }
+.check-inline { display: flex; align-items: center; gap: 4px; color: #475569; }
+.check-inline input { width: auto; }
+.gh-repo { min-width: 0; }
+.gh-repo .tags { margin-top: 6px; }
+.pill { display: inline-block; margin-left: 6px; font-size: 0.7rem; padding: 1px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; vertical-align: middle; }
+.review-item.disabled { opacity: 0.6; cursor: default; }
+@media (max-width: 560px) { .gh-bar, .gh-form { flex-direction: column; align-items: stretch; } }

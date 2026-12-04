@@ -5,6 +5,7 @@ import { auth } from '../auth.js';
 import { SECTIONS } from '../sections.js';
 import ProfileSection from './ProfileSection.vue';
 import DocumentsSection from './DocumentsSection.vue';
+import GithubImportDialog from './GithubImportDialog.vue';
 
 const TABS = [...SECTIONS.map((s) => ({ key: s.key, label: s.title })), { key: 'documents', label: 'CVs & cover letters' }];
 
@@ -21,6 +22,15 @@ const profile = ref(null);
 const error = ref('');
 const editingHeader = ref(false);
 const header = ref({ headline: '', summary: '' });
+const githubOpen = ref(false);
+const githubNotice = ref('');
+
+function onGithubImported({ imported }) {
+  githubOpen.value = false;
+  const n = imported.projects || 0;
+  githubNotice.value = `Added ${n} project${n === 1 ? '' : 's'} from GitHub.`;
+  load();
+}
 
 const currentSection = computed(() => SECTIONS.find((s) => s.key === tab.value));
 
@@ -86,6 +96,28 @@ onMounted(load);
         @click="selectTab(t.key)"
       >{{ t.label }}</button>
     </nav>
+
+    <div v-if="tab === 'projects'" class="card gh-bar">
+      <div>
+        <strong>Import from GitHub</strong>
+        <p class="meta">
+          <template v-if="profile.githubUsername">
+            Linked: <a :href="`https://github.com/${profile.githubUsername}`" target="_blank" rel="noopener">github.com/{{ profile.githubUsername }}</a>
+          </template>
+          <template v-else>Add your public repositories as projects.</template>
+        </p>
+      </div>
+      <button @click="githubOpen = true; githubNotice = ''">
+        {{ profile.githubUsername ? 'Sync repos' : 'Connect GitHub' }}
+      </button>
+    </div>
+    <p v-if="tab === 'projects' && githubNotice" class="notice">{{ githubNotice }}</p>
+    <GithubImportDialog
+      v-if="githubOpen"
+      :initial="profile.githubUsername"
+      @close="githubOpen = false"
+      @imported="onGithubImported"
+    />
 
     <DocumentsSection v-if="tab === 'documents'" @profile-updated="load" />
     <ProfileSection

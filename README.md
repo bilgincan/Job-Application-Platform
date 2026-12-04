@@ -3,7 +3,7 @@
 Track your job applications and keep your profile in one place. The app has two sections:
 
 - **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives
-- **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude).
+- **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
 
 Stack: **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
 
@@ -86,6 +86,39 @@ or `claude-haiku-5-5` for lower prices.
 | "rate limited" | Wait a minute and try again |
 | "Only PDF, DOCX and TXT files can be analyzed" | Export the CV as PDF (old .doc and .odt are not supported for analysis) |
 
+## GitHub project import
+
+Add your public GitHub repositories to **About me → Projects**:
+
+1. Open **About me → Projects** and click **Connect GitHub** (later: **Sync repos**).
+2. Enter your profile link (`https://github.com/your-username`) or just the username.
+3. Pick the repos to add. Your own active repos are preselected; forks, archived repos, your profile README repo
+   and repos you already added are not. Forks are hidden unless you tick **Show forks**.
+4. Click **Add projects**. Each repo becomes a normal project you can edit.
+
+How a repo is mapped:
+
+| Project field | From GitHub |
+| ------------- | ----------- |
+| Name | Repository name |
+| Role | "Author", or "Contributor (fork)" for forks |
+| Link | Repository URL |
+| Technologies | Main language + topics |
+| Start | Month the repo was created |
+| End | Empty (ongoing) if pushed to in the last 6 months and not archived; otherwise month of the last push |
+| Description | Repository description, plus the homepage link if set |
+
+Only public data is read, through the GitHub REST API; no GitHub login is needed. The username is saved on your
+profile so you can sync again later; repos are matched by URL, so syncing never adds duplicates.
+
+**Rate limit:** without a token GitHub allows 60 requests per hour per server IP (one import uses 2–4). To raise it
+to 5,000, create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens) with
+no extra permissions and set it in `server/.env`:
+
+```bash
+GITHUB_TOKEN=github_pat_...
+```
+
 ## Production
 
 ```bash
@@ -108,6 +141,7 @@ npm start          # Express serves the API and the built client on :3000
 | DELETE | /api/profile/:section/:id | ✓ | Delete an entry |
 | GET    | /api/llm/status    |      | Whether AI is configured, and which model |
 | POST   | /api/documents/:id/analyze | ✓ | Read a CV with AI and return proposed profile data (not saved) |
+| POST   | /api/profile/github/preview | ✓ | `{github}` (link or username) → public repos as proposed projects (not saved) |
 | POST   | /api/profile/import | ✓   | Save profile data in bulk `{mode: "append"|"replace", headline?, summary?, experiences?, education?, projects?}` |
 | GET    | /api/applications  | ✓    | List your applications |
 | POST   | /api/applications  | ✓    | Create an application |

@@ -69,6 +69,7 @@ async function submit() {
           <input type="checkbox" v-model="ongoing[f.key]" />
           {{ f.ongoing }}
         </label>
+        <slot :name="`after-${f.key}`" :values="values" />
       </div>
     </div>
     <p v-if="error" class="error">{{ error }}</p>

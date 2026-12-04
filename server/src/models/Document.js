@@ -11,6 +11,9 @@ const documentSchema = new mongoose.Schema(
     storedName: { type: String, required: true }, // file name on disk
     mimeType: { type: String, required: true },
     size: { type: Number, required: true },
+    generated: { type: Boolean, default: false }, // created by the AI generator
+    application: { type: mongoose.Schema.Types.ObjectId, ref: 'Application', default: null },
+    company: { type: String, default: '' }, // for generated documents
   },
   { timestamps: true }
 );

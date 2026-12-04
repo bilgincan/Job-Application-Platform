@@ -5,6 +5,7 @@ import { APPLICATION_FIELDS, STATUSES, statusInfo, formatMoney, formatDate, sala
 import EntryForm from './EntryForm.vue';
 import EmailUpdates from './EmailUpdates.vue';
 import CompanyDialog from './CompanyDialog.vue';
+import GenerateDocuments from './GenerateDocuments.vue';
 
 const applications = ref([]);
 const error = ref('');
@@ -96,7 +97,9 @@ onMounted(load);
 
     <div v-if="adding" class="card">
       <h3 class="form-title">New application</h3>
-      <EntryForm :fields="APPLICATION_FIELDS" submit-label="Add application" @submit="create" @cancel="adding = false" />
+      <EntryForm :fields="APPLICATION_FIELDS" submit-label="Add application" @submit="create" @cancel="adding = false">
+        <template #after-jobDescription="{ values }"><GenerateDocuments :values="values" /></template>
+      </EntryForm>
     </div>
 
     <p v-if="error" class="error">{{ error }}</p>
@@ -128,7 +131,9 @@ onMounted(load);
           :initial="app"
           @submit="(data, p) => update(app, data, p)"
           @cancel="editingId = null"
-        />
+        >
+          <template #after-jobDescription="{ values }"><GenerateDocuments :values="values" :application-id="app.id" /></template>
+        </EntryForm>
       </template>
       <template v-else>
         <div class="entry-head">

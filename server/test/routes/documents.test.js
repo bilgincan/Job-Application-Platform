@@ -4,7 +4,9 @@ import path from 'node:path';
 import { useTestDb, api, registerUser } from '../helpers.js';
 
 vi.mock('../../src/llm/cvAnalyzer.js', () => ({ analyzeCv: vi.fn() }));
+vi.mock('../../src/llm/documentGenerator.js', async (importOriginal) => ({ ...(await importOriginal()), generateDocumentContent: vi.fn() }));
 const { analyzeCv } = await import('../../src/llm/cvAnalyzer.js');
+const { generateDocumentContent } = await import('../../src/llm/documentGenerator.js');
 const { LlmError } = await import('../../src/llm/client.js');
 
 useTestDb();
@@ -88,5 +90,61 @@ describe('documents API', () => {
     expect((await api().post(`/api/documents/${id}/analyze`).set(alice.auth)).status).toBe(503);
     analyzeCv.mockRejectedValue(new Error('unexpected'));
     expect((await api().post(`/api/documents/${id}/analyze`).set(alice.auth)).status).toBe(500);
+  });
+});
+
+describe('POST /api/documents/generate', () => {
+  const JD = 'We are hiring a Frontend Engineer to build Vue 3 applications with TypeScript and testing.';
+  const headings = { summary: 'Profile', experience: 'Experience', education: 'Education', projects: 'Projects', skills: 'Skills', present: 'Present' };
+
+  it('generates a tailored CV PDF from the profile and saves it as a document', async () => {
+    const user = await registerUser({ name: 'Jane Doe' });
+    const exp = (await api().post('/api/profile/experiences').set(user.auth).send({ company: 'Acme', title: 'Engineer', startDate: '2021-01' })).body;
+    const appId = (await api().post('/api/applications').set(user.auth).send({ company: 'Beta GmbH', position: 'Frontend Engineer' })).body.id;
+    generateDocumentContent.mockResolvedValue({ content: {
+      language: 'English', headline: 'Frontend Engineer', summary: 'Vue developer.', headings,
+      experiences: [{ id: exp.id, bullets: ['Built Vue apps'] }, { id: 'made-up', bullets: ['Invented job'] }],
+      education: [], projects: [], skills: [{ category: 'Frontend', items: ['Vue'] }],
+    } });
+
+    const res = await api().post('/api/documents/generate').set(user.auth)
+      .send({ type: 'cv', jobDescription: JD, company: 'Beta GmbH', position: 'Frontend Engineer', applicationId: appId });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ type: 'cv', generated: true, label: 'CV – Beta GmbH – Frontend Engineer', originalName: 'CV_Jane_Doe_Beta_GmbH.pdf', mimeType: 'application/pdf', company: 'Beta GmbH' });
+    expect(String(res.body.application)).toBe(appId);
+
+    const [type, job, profile] = generateDocumentContent.mock.calls[0];
+    expect(type).toBe('cv');
+    expect(job).toMatchObject({ company: 'Beta GmbH', position: 'Frontend Engineer', jobDescription: JD });
+    expect(profile.experiences).toHaveLength(1);
+
+    const file = await api().get(`/api/documents/${res.body.id}/file`).set(user.auth).buffer(true).parse((r, cb) => { const c = []; r.on('data', (d) => c.push(d)); r.on('end', () => cb(null, Buffer.concat(c))); });
+    expect(file.body.subarray(0, 5).toString()).toBe('%PDF-');
+    expect((await api().get('/api/documents').set(user.auth)).body[0].generated).toBe(true);
+  });
+
+  it('generates a cover letter', async () => {
+    const user = await registerUser();
+    await api().post('/api/profile/education').set(user.auth).send({ school: 'TU', degree: 'BSc' });
+    generateDocumentContent.mockResolvedValue({ content: { language: 'English', subject: 'Application', greeting: 'Dear team,', paragraphs: ['One.', 'Two.'], closing: 'Kind regards' } });
+    const res = await api().post('/api/documents/generate').set(user.auth).send({ type: 'cover_letter', jobDescription: JD });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ type: 'cover_letter', label: 'Cover letter', application: null });
+    expect(generateDocumentContent.mock.calls.at(-1)[1].company).toBe('the company');
+  });
+
+  it('validates input and reports AI errors', async () => {
+    const user = await registerUser();
+    expect((await api().post('/api/documents/generate').set(user.auth).send({ type: 'resume', jobDescription: JD })).status).toBe(400);
+    expect((await api().post('/api/documents/generate').set(user.auth).send({ type: 'cv', jobDescription: 'too short' })).body.error).toMatch(/job description/);
+
+    generateDocumentContent.mockRejectedValue(new LlmError('Your "About me" section is empty.', 400));
+    const empty = await api().post('/api/documents/generate').set(user.auth).send({ type: 'cv', jobDescription: JD });
+    expect(empty.status).toBe(400);
+    expect(empty.body.error).toMatch(/About me/);
+
+    generateDocumentContent.mockRejectedValue(new Error('boom'));
+    expect((await api().post('/api/documents/generate').set(user.auth).send({ type: 'cv', jobDescription: JD })).status).toBe(500);
+    expect((await api().post('/api/documents/generate').send({ type: 'cv', jobDescription: JD })).status).toBe(401);
   });
 });

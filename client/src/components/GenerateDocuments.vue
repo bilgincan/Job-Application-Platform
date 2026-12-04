@@ -1,0 +1,75 @@
+<script setup>
+import { ref, computed, onMounted } from 'vue';
+import { api } from '../api.js';
+
+// Shown under the job description in the application form.
+const props = defineProps({
+  values: { type: Object, required: true }, // live form values (company, position, jobDescription)
+  applicationId: { type: String, default: '' },
+});
+
+const llm = ref({ configured: true });
+const busy = ref(null); // 'cv' | 'cover_letter'
+const error = ref('');
+const created = ref([]); // documents generated from this form
+
+const ready = computed(() => String(props.values.jobDescription || '').trim().length >= 50);
+
+async function generate(type) {
+  error.value = '';
+  busy.value = type;
+  try {
+    const doc = await api.generateDocument({
+      type,
+      jobDescription: props.values.jobDescription,
+      company: props.values.company,
+      position: props.values.position,
+      applicationId: props.applicationId || undefined,
+    });
+    created.value.unshift(doc);
+  } catch (e) {
+    error.value = e.message;
+  } finally {
+    busy.value = null;
+  }
+}
+
+async function open(doc) {
+  const url = URL.createObjectURL(await api.documentBlob(doc.id));
+  window.open(url, '_blank', 'noopener');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+async function download(doc) {
+  const url = URL.createObjectURL(await api.documentBlob(doc.id, true));
+  Object.assign(document.createElement('a'), { href: url, download: doc.originalName }).click();
+  URL.revokeObjectURL(url);
+}
+
+onMounted(() => api.llmStatus().then((s) => (llm.value = s)).catch(() => {}));
+</script>
+
+<template>
+  <div v-if="ready" class="generate-docs">
+    <div class="generate-buttons">
+      <button type="button" class="ai-btn" :disabled="!!busy || !llm.configured" @click="generate('cv')">
+        {{ busy === 'cv' ? 'Writing CV…' : '✨ Generate CV' }}
+      </button>
+      <button type="button" class="ai-btn" :disabled="!!busy || !llm.configured" @click="generate('cover_letter')">
+        {{ busy === 'cover_letter' ? 'Writing cover letter…' : '✨ Generate Cover Letter' }}
+      </button>
+    </div>
+    <small v-if="!llm.configured">Set ANTHROPIC_API_KEY in server/.env to enable.</small>
+    <small v-else-if="busy">Tailoring it to this job from your “About me” data… this takes 20–60 seconds.</small>
+    <small v-else>Uses this job description and your “About me” data. Saved to About me → CVs &amp; cover letters.</small>
+    <p v-if="error" class="error">{{ error }}</p>
+    <ul v-if="created.length" class="generated-list">
+      <li v-for="d in created" :key="d.id">
+        <span class="file-badge small">PDF</span>
+        <span class="generated-name">{{ d.label }}</span>
+        <button type="button" class="link inline" @click="open(d)">View</button>
+        <button type="button" class="link inline" @click="download(d)">Download</button>
+      </li>
+    </ul>
+  </div>
+</template>

@@ -137,7 +137,7 @@ onMounted(() => {
             <button type="button" class="secondary" @click="editing = null">Cancel</button>
           </form>
           <template v-else>
-            <h3>{{ doc.label || doc.originalName }}</h3>
+            <h3>{{ doc.label || doc.originalName }} <span v-if="doc.generated" class="pill ai-pill">✨ AI-generated</span></h3>
             <p class="meta">
               <template v-if="doc.label">{{ doc.originalName }} · </template>
               {{ formatSize(doc.size) }} · uploaded {{ formatDate(doc.createdAt) }}

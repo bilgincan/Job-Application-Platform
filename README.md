@@ -2,7 +2,7 @@
 
 Track your job applications and keep your profile in one place. The app has two sections:
 
-- **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there.
+- **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there. From a job description, the app can generate a tailored CV and cover letter as PDFs.
 - **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
 
 Stack: **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
@@ -85,6 +85,36 @@ or `claude-haiku-5-5` for lower prices.
 | "Model … was not found" | Check `LLM_MODEL` |
 | "rate limited" | Wait a minute and try again |
 | "Only PDF, DOCX and TXT files can be analyzed" | Export the CV as PDF (old .doc and .odt are not supported for analysis) |
+
+## Generate a CV or cover letter
+
+When you add or edit an application and paste a **job description** (at least a few sentences), two buttons
+appear under it: **✨ Generate CV** and **✨ Generate Cover Letter**.
+
+Claude reads the job description and your **About me** data (headline, summary, work experience, education,
+projects) and writes a tailored document. The server then renders it as a PDF and saves it under
+**About me → CVs & cover letters**, marked "✨ AI-generated" and named after the company and position. It can be
+viewed and downloaded right in the form.
+
+- **CV:** Claude picks the most relevant experience, education and projects, orders them by relevance, rewrites
+  the bullet points to match the job's requirements, and adds a tailored headline, summary and skill groups.
+- **Cover letter:** one page, 3–5 paragraphs connecting concrete evidence from your profile to the job's
+  requirements.
+- **Language:** the document is written in the job description's language, with headings and dates to match
+  (for example "Berufserfahrung", "Apr. 2021 – heute").
+
+**Facts are never invented.** Claude refers to your profile entries by ID only; employers, job titles, schools,
+degrees, dates and links are filled in by the server from your profile, so a made-up entry can't appear. The
+prompt also forbids inventing skills, numbers or achievements, and the job description is treated as untrusted
+data. Still, read a generated document before you send it.
+
+**Requirements:** `ANTHROPIC_API_KEY` (see [AI features](#ai-features-cv-analysis)) and at least one entry in
+About me (import from your CV if it's empty). Each document is one Claude request, typically a few cents with
+Claude Opus 5.5.
+
+Implementation: [server/src/llm/documentGenerator.js](server/src/llm/documentGenerator.js) (content) and
+[server/src/services/pdf.js](server/src/services/pdf.js) (PDF layout with pdfkit; the DejaVu Sans font is
+embedded so all Latin-based languages render, including ç, ğ, ı, ş, ü, ß, ł).
 
 ## Company information
 
@@ -289,6 +319,7 @@ npm start          # Express serves the API and the built client on :3000
 | PUT    | /api/profile/:section/:id | ✓ | Replace an entry |
 | DELETE | /api/profile/:section/:id | ✓ | Delete an entry |
 | GET    | /api/llm/status    |      | Whether AI is configured, and which model |
+| POST   | /api/documents/generate | ✓ | `{type: "cv"|"cover_letter", jobDescription, company?, position?, applicationId?}` → generate a PDF and save it |
 | POST   | /api/documents/:id/analyze | ✓ | Read a CV with AI and return proposed profile data (not saved) |
 | GET    | /api/companies?name=… | ✓ | Your applications at that company (with status counts) and saved research |
 | POST   | /api/companies/research | ✓ | `{name, applicationId?}` → research the company on the web and save it |

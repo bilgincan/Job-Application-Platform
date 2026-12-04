@@ -8,6 +8,11 @@ import Document, { DOCUMENT_TYPES } from '../models/Document.js';
 import { requireAuth } from '../middleware/auth.js';
 import { config } from '../config.js';
 import { analyzeCv } from '../llm/cvAnalyzer.js';
+import { generateDocumentContent, resolveCv } from '../llm/documentGenerator.js';
+import { renderCvPdf, renderCoverLetterPdf } from '../services/pdf.js';
+import Profile from '../models/Profile.js';
+import User from '../models/User.js';
+import Application from '../models/Application.js';
 import { toLlmError } from '../llm/client.js';
 import { SECTIONS, MONTH_RE, cleanEntry } from '../models/sections.js';
 
@@ -59,6 +64,55 @@ async function findOwned(req) {
 router.get('/', h(async (req, res) => {
   res.json(await Document.find({ user: req.userId }).sort({ createdAt: -1 }));
 }));
+
+// Generate a tailored CV or cover letter (PDF) from the job description and the
+// user's "About me" data, and save it like an uploaded document.
+router.post('/generate', async (req, res, next) => {
+  try {
+    const type = req.body?.type;
+    if (!DOCUMENT_TYPES.includes(type)) return res.status(400).json({ error: `type must be one of: ${DOCUMENT_TYPES.join(', ')}` });
+    const jobDescription = String(req.body?.jobDescription ?? '').trim().slice(0, 20000);
+    if (jobDescription.length < 50) return res.status(400).json({ error: 'Paste the job description first (at least a few sentences).' });
+    const company = String(req.body?.company ?? '').trim().slice(0, 200);
+    const position = String(req.body?.position ?? '').trim().slice(0, 200);
+    const appId = req.body?.applicationId;
+    const application = mongoose.isValidObjectId(appId) ? await Application.findOne({ _id: appId, user: req.userId }) : null;
+
+    const [user, profile] = await Promise.all([User.findById(req.userId), Profile.findOne({ user: req.userId })]);
+    const safeProfile = profile ?? { headline: '', summary: '', experiences: [], education: [], projects: [], githubUsername: '' };
+    const job = { jobDescription, company: company || 'the company', position };
+    const { content } = await generateDocumentContent(type, job, safeProfile, user);
+
+    const pdf = type === 'cv'
+      ? await renderCvPdf(resolveCv(content, safeProfile), user, { githubUsername: safeProfile.githubUsername })
+      : await renderCoverLetterPdf(content, user, job);
+
+    const dir = userDir(req.userId);
+    await fs.mkdir(dir, { recursive: true });
+    const storedName = `${crypto.randomUUID()}.pdf`;
+    await fs.writeFile(path.join(dir, storedName), pdf);
+
+    const kind = type === 'cv' ? 'CV' : 'Cover letter';
+    const slug = (s) => s.normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '_').slice(0, 40);
+    const doc = await Document.create({
+      user: req.userId,
+      type,
+      label: [kind, company, position].filter(Boolean).join(' – ').slice(0, 200),
+      originalName: `${[type === 'cv' ? 'CV' : 'Cover_Letter', slug(user.name), slug(company)].filter(Boolean).join('_')}.pdf`,
+      storedName,
+      mimeType: 'application/pdf',
+      size: pdf.length,
+      generated: true,
+      application: application?._id ?? null,
+      company,
+    });
+    res.status(201).json(doc);
+  } catch (err) {
+    const llmErr = toLlmError(err);
+    if (llmErr) return res.status(llmErr.status).json({ error: llmErr.message });
+    next(err);
+  }
+});
 
 router.post('/', handleUpload, h(async (req, res) => {
   const discard = () => req.file && fs.unlink(req.file.path).catch(() => {});

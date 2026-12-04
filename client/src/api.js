@@ -55,6 +55,8 @@ export const api = {
   getCompany: (name) => request(`/companies?name=${encodeURIComponent(name)}`),
   researchCompany: (name, applicationId) => json('POST', '/companies/research', { name, applicationId }),
 
+  generateDocument: (data) => json('POST', '/documents/generate', data),
+
   listDocuments: () => request('/documents'),
   uploadDocument: (file, type, label) => {
     const form = new FormData();

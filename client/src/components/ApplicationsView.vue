@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { APPLICATION_FIELDS, STATUSES, statusInfo, formatMoney, formatDate, salaryGap } from '../applications.js';
 import EntryForm from './EntryForm.vue';
 import EmailUpdates from './EmailUpdates.vue';
+import CompanyDialog from './CompanyDialog.vue';
 
 const applications = ref([]);
 const error = ref('');
@@ -13,6 +14,7 @@ const editingId = ref(null);
 const filter = ref('all');
 const search = ref('');
 const expanded = ref({}); // id -> show full job description
+const company = ref(null); // { name, applicationId, research } for the company dialog
 
 const counts = computed(() => {
   const c = { all: applications.value.length };
@@ -131,7 +133,16 @@ onMounted(load);
       <template v-else>
         <div class="entry-head">
           <div>
-            <h3>{{ app.company }}</h3>
+            <div class="company-line">
+              <h3>
+                <button class="company-link" title="Show company details and your applications there" @click="company = { name: app.company, applicationId: app.id, research: false }">
+                  {{ app.company }}
+                </button>
+              </h3>
+              <button class="ai-btn" @click="company = { name: app.company, applicationId: app.id, research: true }">
+                🔎 Extract information about the company
+              </button>
+            </div>
             <p v-if="app.position" class="subtitle">{{ app.position }}</p>
             <p v-if="app.location || app.appliedDate" class="meta">
               {{ [app.location, app.appliedDate && `Applied ${formatDate(app.appliedDate)}`].filter(Boolean).join(' · ') }}
@@ -193,5 +204,13 @@ onMounted(load);
         </div>
       </template>
     </article>
+    <CompanyDialog
+      v-if="company"
+      :key="company.name + company.research"
+      :name="company.name"
+      :application-id="company.applicationId"
+      :research="company.research"
+      @close="company = null"
+    />
   </section>
 </template>

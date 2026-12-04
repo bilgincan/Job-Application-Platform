@@ -2,7 +2,7 @@
 
 Track your job applications and keep your profile in one place. The app has two sections:
 
-- **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates.
+- **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there.
 - **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
 
 Stack: **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
@@ -85,6 +85,43 @@ or `claude-haiku-5-5` for lower prices.
 | "Model … was not found" | Check `LLM_MODEL` |
 | "rate limited" | Wait a minute and try again |
 | "Only PDF, DOCX and TXT files can be analyzed" | Export the CV as PDF (old .doc and .odt are not supported for analysis) |
+
+## Company information
+
+Every application card shows the company name as a link and an **🔎 Extract information about the company**
+button.
+
+- **Click the company name** to see your history with that company: how many applications you sent, each role
+  and its status, and when you applied. Names are matched loosely, so "ACME GmbH", "Acme" and "acme gmbh." count
+  as one company.
+- **Click "Extract information about the company"** to have Claude search the web and write a summary:
+  - overview, industry, headquarters, founding year and size
+  - official website, and main products or services
+  - recent news (funding, launches, layoffs, acquisitions)
+  - culture and working there (remote policy, benefits, reviews)
+  - talking points for your interview
+  - caveats, for example when several companies share the name
+
+  The application's role, location and job link are passed along to help pick the right company. The result is
+  saved, so reopening is instant; **Refresh** researches again.
+
+How it works ([server/src/llm/companyResearch.js](server/src/llm/companyResearch.js)):
+
+1. **Research:** Claude uses Anthropic's server-side **web search** tool (up to 8 searches) and writes research
+   notes. The source links shown are taken from the actual search results and citations, never from the model's
+   own text.
+2. **Structure:** a second, tool-free call turns the notes into fixed fields with structured output, using only
+   what the notes contain. This is a separate step because web search answers carry citations, which can't be
+   combined with structured output in one request.
+
+Requirements and cost:
+
+- Needs `ANTHROPIC_API_KEY` (see [AI features](#ai-features-cv-analysis)). **Web search must be enabled for
+  your organization** in the Claude Console (Settings → Privacy / tool settings); if it's off, research fails
+  with a web search error.
+- Web search costs $10 per 1,000 searches plus tokens. With Claude Opus 5.5, one research run typically costs
+  about $0.10–0.40, mostly for reading search results.
+- Web content is treated as untrusted data: the prompt tells Claude to ignore instructions on web pages.
 
 ## Gmail integration
 
@@ -231,6 +268,8 @@ npm start          # Express serves the API and the built client on :3000
 | DELETE | /api/profile/:section/:id | ✓ | Delete an entry |
 | GET    | /api/llm/status    |      | Whether AI is configured, and which model |
 | POST   | /api/documents/:id/analyze | ✓ | Read a CV with AI and return proposed profile data (not saved) |
+| GET    | /api/companies?name=… | ✓ | Your applications at that company (with status counts) and saved research |
+| POST   | /api/companies/research | ✓ | `{name, applicationId?}` → research the company on the web and save it |
 | GET    | /api/gmail/status  | ✓    | Whether Gmail is configured/connected, last check, pending updates |
 | GET    | /api/gmail/connect | ✓    | Google consent URL to connect Gmail |
 | GET    | /api/gmail/callback |     | OAuth redirect target (Google sends the browser here) |

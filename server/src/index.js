@@ -11,6 +11,7 @@ import profileRouter from './routes/profile.js';
 import documentsRouter from './routes/documents.js';
 import applicationsRouter from './routes/applications.js';
 import gmailRouter from './routes/gmail.js';
+import companiesRouter from './routes/companies.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -36,6 +37,7 @@ app.use('/api/profile', profileRouter);
 app.use('/api/documents', documentsRouter);
 app.use('/api/applications', applicationsRouter);
 app.use('/api/gmail', gmailRouter);
+app.use('/api/companies', companiesRouter);
 
 // In production, serve the built Vue app
 if (process.env.NODE_ENV === 'production') {

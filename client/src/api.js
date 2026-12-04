@@ -52,6 +52,9 @@ export const api = {
   applyEmailEvent: (id) => json('POST', `/gmail/events/${id}/apply`, {}),
   dismissEmailEvent: (id) => json('POST', `/gmail/events/${id}/dismiss`, {}),
 
+  getCompany: (name) => request(`/companies?name=${encodeURIComponent(name)}`),
+  researchCompany: (name, applicationId) => json('POST', '/companies/research', { name, applicationId }),
+
   listDocuments: () => request('/documents'),
   uploadDocument: (file, type, label) => {
     const form = new FormData();

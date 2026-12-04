@@ -26,6 +26,10 @@ export const api = {
   login: (email, password) => json('POST', '/auth/login', { email, password }),
   me: () => request('/auth/me'),
 
+  llmStatus: () => request('/llm/status'),
+  analyzeDocument: (id) => json('POST', `/documents/${id}/analyze`, {}),
+  importProfile: (data) => json('POST', '/profile/import', data),
+
   getProfile: () => request('/profile'),
   updateProfile: (data) => json('PUT', '/profile', data),
   addEntry: (section, data) => json('POST', `/profile/${section}`, data),

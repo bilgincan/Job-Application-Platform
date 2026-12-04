@@ -47,6 +47,33 @@ router.put('/', h(async (req, res) => {
   res.json(present(profile));
 }));
 
+// Bulk import (used after CV analysis). mode "append" adds entries, "replace"
+// overwrites the sections that are included. Invalid entries are skipped.
+router.post('/import', h(async (req, res) => {
+  const mode = req.body?.mode === 'replace' ? 'replace' : 'append';
+  const profile = await getProfile(req.userId);
+  const imported = {};
+  let skipped = 0;
+
+  if (typeof req.body?.headline === 'string' && req.body.headline.trim()) profile.headline = req.body.headline.trim().slice(0, 200);
+  if (typeof req.body?.summary === 'string' && req.body.summary.trim()) profile.summary = req.body.summary.trim().slice(0, 5000);
+
+  for (const section of Object.keys(SECTIONS)) {
+    const entries = req.body?.[section];
+    if (!Array.isArray(entries)) continue;
+    const clean = [];
+    for (const raw of entries.slice(0, 100)) {
+      const { data, error } = cleanEntry(section, raw);
+      error ? skipped++ : clean.push(data);
+    }
+    if (mode === 'replace') profile[section] = clean;
+    else profile[section].push(...clean);
+    imported[section] = clean.length;
+  }
+  await profile.save();
+  res.json({ profile: present(profile), imported, skipped });
+}));
+
 router.post('/:section', checkSection, h(async (req, res) => {
   const { section } = req.params;
   const { data, error } = cleanEntry(section, req.body);

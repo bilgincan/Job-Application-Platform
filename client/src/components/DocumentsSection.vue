@@ -1,6 +1,9 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { api } from '../api.js';
+import CvImportDialog from './CvImportDialog.vue';
+
+const emit = defineEmits(['profile-updated']);
 
 const TYPES = [
   { key: 'cv', title: 'CVs / Résumés', singular: 'CV' },
@@ -14,6 +17,17 @@ const uploading = ref(null); // type currently uploading
 const labels = ref({ cv: '', cover_letter: '' });
 const fileInputs = ref({});
 const editing = ref(null); // { id, label }
+const llm = ref({ configured: false });
+const importing = ref(null); // document being analyzed
+const notice = ref('');
+const ANALYZABLE = ['application/pdf', 'text/plain', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+
+function onImported({ imported, skipped }) {
+  importing.value = null;
+  const n = Object.values(imported).reduce((a, b) => a + b, 0);
+  notice.value = `Imported ${n} entr${n === 1 ? 'y' : 'ies'} into About me${skipped ? ` (${skipped} skipped)` : ''}.`;
+  emit('profile-updated');
+}
 
 const byType = computed(() =>
   Object.fromEntries(TYPES.map((t) => [t.key, documents.value.filter((d) => d.type === t.key)]))
@@ -78,12 +92,19 @@ const formatSize = (b) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024)
 const formatDate = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 const ext = (name) => (name.split('.').pop() || '').toUpperCase().slice(0, 4);
 
-onMounted(load);
+onMounted(() => {
+  load();
+  api.llmStatus().then((s) => (llm.value = s)).catch(() => {});
+});
 </script>
 
 <template>
   <section>
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="notice" class="notice">{{ notice }} <button class="link inline" @click="notice = ''">Dismiss</button></p>
+    <p v-if="!llm.configured" class="ai-off">
+      ✨ AI CV import is off. Add an Anthropic API key to <code>server/.env</code> to fill “About me” from a CV (see README).
+    </p>
 
     <div v-for="t in TYPES" :key="t.key" class="doc-group">
       <div class="section-head">
@@ -124,6 +145,13 @@ onMounted(load);
           </template>
         </div>
         <div v-if="editing?.id !== doc.id" class="entry-actions">
+          <button
+            v-if="doc.type === 'cv' && ANALYZABLE.includes(doc.mimeType)"
+            class="ai-btn"
+            :disabled="!llm.configured"
+            :title="llm.configured ? 'Read this CV with AI and fill your About me section' : 'Set ANTHROPIC_API_KEY in server/.env to enable'"
+            @click="importing = doc"
+          >✨ Fill About me</button>
           <button class="link inline" @click="open(doc)">View</button>
           <button class="link inline" @click="download(doc)">Download</button>
           <button class="link inline" @click="editing = { id: doc.id, label: doc.label }">Rename</button>
@@ -131,5 +159,6 @@ onMounted(load);
         </div>
       </article>
     </div>
+    <CvImportDialog v-if="importing" :document="importing" @close="importing = null" @imported="onImported" />
   </section>
 </template>

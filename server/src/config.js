@@ -8,6 +8,10 @@ export const config = {
   mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/vue-node-app',
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
+  // LLM (Anthropic Claude). AI features are disabled when no key is set.
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
+  llmModel: process.env.LLM_MODEL || 'claude-opus-5-5',
+  llmEffort: process.env.LLM_EFFORT || 'medium', // low | medium | high | xhigh | max
   uploadDir: path.resolve(serverRoot, process.env.UPLOAD_DIR || 'uploads'),
 };
 

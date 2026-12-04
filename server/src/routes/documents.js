@@ -7,6 +7,9 @@ import crypto from 'node:crypto';
 import Document, { DOCUMENT_TYPES } from '../models/Document.js';
 import { requireAuth } from '../middleware/auth.js';
 import { config } from '../config.js';
+import { analyzeCv } from '../llm/cvAnalyzer.js';
+import { toLlmError } from '../llm/client.js';
+import { SECTIONS, MONTH_RE, cleanEntry } from '../models/sections.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -101,6 +104,48 @@ router.get('/:id/file', h(async (req, res) => {
   if (inline) res.set('Content-Disposition', res.get('Content-Disposition').replace(/^attachment/, 'inline'));
   res.sendFile(path.join(userDir(req.userId), doc.storedName));
 }));
+
+// Fix small mistakes in AI output field by field, so one bad value doesn't drop a whole entry:
+// "2018-13" -> "2018-01", "2018" -> "2018-01", unparseable dates and non-http links -> "".
+function repairAiEntry(raw) {
+  const entry = { ...raw };
+  for (const key of ['startDate', 'endDate']) {
+    const value = String(entry[key] ?? '').trim();
+    if (MONTH_RE.test(value)) continue;
+    const year = value.match(/^(19|20)\d{2}/)?.[0];
+    entry[key] = year ? `${year}-01` : '';
+  }
+  if (entry.startDate && entry.endDate && entry.endDate < entry.startDate) entry.endDate = '';
+  if ('url' in entry && !/^https?:\/\/\S+$/i.test(String(entry.url ?? '').trim())) entry.url = '';
+  return entry;
+}
+
+// Ask the LLM to read a stored CV and propose profile data. Nothing is saved;
+// the client shows the result for review and then calls POST /api/profile/import.
+router.post('/:id/analyze', async (req, res, next) => {
+  try {
+    const doc = await findOwned(req);
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+    const { profile, model, usage } = await analyzeCv(path.join(userDir(req.userId), doc.storedName), doc.mimeType);
+
+    // Keep only entries that pass the same validation as manual input; fix what we can
+    const proposal = { headline: profile.headline.trim().slice(0, 200), summary: profile.summary.trim().slice(0, 5000) };
+    let skipped = 0;
+    for (const section of Object.keys(SECTIONS)) {
+      proposal[section] = [];
+      for (const raw of profile[section] || []) {
+        const result = cleanEntry(section, repairAiEntry(raw));
+        if (result.error) skipped++;
+        else proposal[section].push(result.data);
+      }
+    }
+    res.json({ proposal, skipped, model, usage, document: { id: doc.id, name: doc.label || doc.originalName } });
+  } catch (err) {
+    const llmErr = toLlmError(err);
+    if (llmErr) return res.status(llmErr.status).json({ error: llmErr.message });
+    next(err);
+  }
+});
 
 router.delete('/:id', h(async (req, res) => {
   const doc = await findOwned(req);

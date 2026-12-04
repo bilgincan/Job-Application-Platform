@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { config } from './config.js';
 import { connectDB } from './db.js';
+import { llmConfigured } from './llm/client.js';
 import authRouter from './routes/auth.js';
 import profileRouter from './routes/profile.js';
 import documentsRouter from './routes/documents.js';
@@ -22,6 +23,11 @@ app.get('/api/health', (req, res) => {
     db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     time: new Date().toISOString(),
   });
+});
+
+// Tells the client whether AI features can be used (never exposes the key)
+app.get('/api/llm/status', (req, res) => {
+  res.json({ configured: llmConfigured(), model: config.llmModel });
 });
 
 app.use('/api/auth', authRouter);

@@ -63,7 +63,10 @@ onMounted(load);
             <h2>{{ auth.user.name }}</h2>
             <p class="subtitle">{{ profile.headline || 'Add a headline' }}</p>
           </div>
-          <button class="link inline" @click="startHeaderEdit">Edit</button>
+          <div class="entry-actions">
+            <button class="link inline" @click="selectTab('documents')">✨ Fill from CV</button>
+            <button class="link inline" @click="startHeaderEdit">Edit</button>
+          </div>
         </div>
         <p v-if="profile.summary" class="body">{{ profile.summary }}</p>
         <p class="meta counts">
@@ -84,7 +87,7 @@ onMounted(load);
       >{{ t.label }}</button>
     </nav>
 
-    <DocumentsSection v-if="tab === 'documents'" />
+    <DocumentsSection v-if="tab === 'documents'" @profile-updated="load" />
     <ProfileSection
       v-else-if="currentSection"
       :key="currentSection.key"

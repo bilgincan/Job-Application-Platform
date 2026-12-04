@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
-import { asMock } from '../mocks.ts';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { asMock, fakeLlmClient, structured } from '../mocks.ts';
 import type { CvContent, ProfileInput } from '../../src/llm/documentGenerator.ts';
 
 vi.mock('../../src/llm/client.ts', async (importOriginal) => ({ ...(await importOriginal()), getClient: vi.fn() }));
@@ -15,22 +15,23 @@ const profile = {
 } as unknown as ProfileInput;
 const user = { name: 'Jane Doe', email: 'jane@example.com' };
 const job = { jobDescription: 'We need a Vue developer with testing experience.', company: 'Beta', position: 'Frontend Engineer' };
-let parse: Mock;
+let client: ReturnType<typeof fakeLlmClient>;
+const call = (i = 0) => client.generateStructured.mock.calls[i][0];
 
 beforeEach(() => {
-  parse = vi.fn().mockResolvedValue({ stop_reason: 'end_turn', parsed_output: { ok: true }, model: 'claude-opus-5-5', usage: { input_tokens: 50, output_tokens: 20 } });
-  getClient.mockReturnValue({ beta: { messages: { parse } } });
+  client = fakeLlmClient();
+  client.generateStructured.mockResolvedValue(structured({ ok: true }, { usage: { inputTokens: 50, outputTokens: 20 } }));
+  getClient.mockReturnValue(client);
 });
 
 describe('generateDocumentContent', () => {
   it('sends the job and a compact profile with entry ids, with structured output', async () => {
     const result = await generateDocumentContent('cv', job, profile, user);
-    expect(result).toEqual({ content: { ok: true }, model: 'claude-opus-5-5', usage: { inputTokens: 50, outputTokens: 20 } });
-    const req = parse.mock.calls[0][0];
-    expect(req.output_config.format).toBeTruthy();
-    expect(req.fallbacks).toBe('default');
+    expect(result).toEqual({ content: { ok: true }, model: 'test-model', usage: { inputTokens: 50, outputTokens: 20 } });
+    const req = call();
+    expect(req.schemaName).toBe('cv');
     expect(req.system).toMatch(/Never invent employers/);
-    const text = req.messages[0].content;
+    const text = req.content;
     expect(text).toContain('<job company="Beta" position="Frontend Engineer">');
     const sent = JSON.parse(text.split('<profile>\n')[1].split('\n</profile>')[0]);
     expect(sent.name).toBe('Jane Doe');
@@ -41,7 +42,8 @@ describe('generateDocumentContent', () => {
 
   it('uses a different task for cover letters', async () => {
     await generateDocumentContent('cover_letter', job, profile, user);
-    expect(parse.mock.calls[0][0].messages[0].content).toMatch(/^Write a one-page cover letter/);
+    expect(call().content).toMatch(/^Write a one-page cover letter/);
+    expect(call().schemaName).toBe('cover_letter');
   });
 
   it('rejects empty profiles and handles model failures', async () => {
@@ -50,11 +52,11 @@ describe('generateDocumentContent', () => {
     await expect(generateDocumentContent('cv', job, empty, user)).rejects.toMatchObject({ status: 400 });
 
     for (const [response, match] of [
-      [{ stop_reason: 'refusal', usage: {} }, /declined/],
-      [{ stop_reason: 'max_tokens', usage: {} }, /too long/],
-      [{ stop_reason: 'end_turn', parsed_output: null, usage: {} }, /could not be read/],
-    ]) {
-      parse.mockResolvedValueOnce(response);
+      [structured(null, { stopReason: 'refusal' }), /declined/],
+      [structured(null, { stopReason: 'max_tokens' }), /too long/],
+      [structured(null), /could not be read/],
+    ] as const) {
+      client.generateStructured.mockResolvedValueOnce(response);
       await expect(generateDocumentContent('cv', job, profile, user)).rejects.toThrow(match);
     }
     getClient.mockReturnValue(null);

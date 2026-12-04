@@ -62,7 +62,7 @@ onMounted(() => api.llmStatus().then((s) => (llm.value = s)).catch(() => {}));
         {{ busy === 'cover_letter' ? 'Writing cover letter…' : '✨ Generate Cover Letter' }}
       </button>
     </div>
-    <small v-if="!llm.configured">Set ANTHROPIC_API_KEY in server/.env to enable.</small>
+    <small v-if="!llm.configured">Set up an AI provider in server/.env to enable.</small>
     <small v-else-if="busy">Tailoring it to this job from your “About me” data… this takes 20–60 seconds.</small>
     <small v-else>Uses this job description and your “About me” data. Saved to About me → CVs &amp; cover letters.</small>
     <p v-if="error" class="error">{{ error }}</p>

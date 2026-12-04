@@ -1,43 +1,55 @@
-import { describe, it, expect } from 'vitest';
-import Anthropic from '@anthropic-ai/sdk';
-import { toLlmError, LlmError, llmConfigured, getClient } from '../../src/llm/client.ts';
+import { describe, it, expect, afterEach } from 'vitest';
+import { toLlmError, LlmError, llmConfigured, getClient, createClient, notConfigured } from '../../src/llm/client.ts';
+import { AnthropicClient } from '../../src/llm/providers/anthropic.ts';
+import { OpenAiClient } from '../../src/llm/providers/openai.ts';
+import { GeminiClient } from '../../src/llm/providers/gemini.ts';
+import { OllamaClient } from '../../src/llm/providers/ollama.ts';
 import { config } from '../../src/config.ts';
 
-// Build SDK error instances without going through their HTTP-specific constructors
-const sdkError = (Cls: abstract new (...args: never[]) => Error, props = {}) => Object.assign(Object.create(Cls.prototype), { message: 'msg', ...props });
+const original = { ...config };
+afterEach(() => Object.assign(config, original));
 
 describe('LLM client', () => {
   it('creates one client when a key is configured, none without', () => {
     expect(llmConfigured()).toBe(true);
-    expect(getClient()).toBe(getClient());
-    const key = config.anthropicApiKey;
+    const client = getClient();
+    expect(client).toBeInstanceOf(AnthropicClient);
+    expect(getClient()).toBe(client);
     config.anthropicApiKey = '';
-    try {
-      expect(llmConfigured()).toBe(false);
-      expect(getClient()).toBeNull();
-    } finally {
-      config.anthropicApiKey = key;
-    }
+    expect(llmConfigured()).toBe(false);
+    expect(getClient()).toBeNull();
+  });
+
+  it('creates a new client when the settings change', () => {
+    const first = getClient();
+    Object.assign(config, { llmProvider: 'openai', openaiApiKey: 'sk-test', llmModel: 'gpt-5' });
+    const second = getClient();
+    expect(second).toBeInstanceOf(OpenAiClient);
+    expect(second).not.toBe(first);
+    expect(second?.model).toBe('gpt-5');
+  });
+
+  it('builds a client for each provider', () => {
+    expect(createClient('anthropic')).toBeInstanceOf(AnthropicClient);
+    expect(createClient('openai')).toBeInstanceOf(OpenAiClient);
+    expect(createClient('gemini')).toBeInstanceOf(GeminiClient);
+    expect(createClient('ollama')).toBeInstanceOf(OllamaClient);
+    expect(createClient('gemini').provider).toBe('gemini');
+  });
+
+  it('needs the key of the selected provider (Ollama needs none)', () => {
+    Object.assign(config, { llmProvider: 'gemini', geminiApiKey: '' });
+    expect(llmConfigured()).toBe(false);
+    expect(notConfigured('analyze CVs')).toMatchObject({ status: 503, message: 'AI is not configured. Set GEMINI_API_KEY in server/.env (see LLM_PROVIDER) to analyze CVs.' });
+    config.geminiApiKey = 'g';
+    expect(llmConfigured()).toBe(true);
+    Object.assign(config, { llmProvider: 'ollama' });
+    expect(getClient()).toBeInstanceOf(OllamaClient);
   });
 });
 
 describe('toLlmError', () => {
-  it.each([
-    [Anthropic.AuthenticationError, 503, /key is invalid/],
-    [Anthropic.PermissionDeniedError, 503, /access to this model/],
-    [Anthropic.NotFoundError, 503, /claude-opus-5-5.*was not found/],
-    [Anthropic.RateLimitError, 429, /rate limited/],
-    [Anthropic.BadRequestError, 400, /rejected the request/],
-    [Anthropic.APIConnectionError, 502, /Could not reach/],
-    [Anthropic.InternalServerError, 502, /returned an error/],
-  ])('maps %o', (Cls, status, message) => {
-    const err = toLlmError(sdkError(Cls, { status: 500 }));
-    expect(err).toBeInstanceOf(LlmError);
-    expect(err?.status).toBe(status);
-    expect(err?.message).toMatch(message);
-  });
-
-  it('passes LlmErrors through and ignores unrelated errors', () => {
+  it('passes LlmErrors through and ignores other errors', () => {
     const own = new LlmError('x', 418);
     expect(toLlmError(own)).toBe(own);
     expect(toLlmError(new Error('boom'))).toBeNull();

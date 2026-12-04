@@ -144,6 +144,7 @@ export interface GenerateRequest {
 
 export interface LlmStatus {
   configured: boolean;
+  provider?: string;
   model?: string;
 }
 

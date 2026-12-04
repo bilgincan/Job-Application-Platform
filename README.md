@@ -3,9 +3,9 @@
 Track your job applications and keep your profile in one place. The app has two sections:
 
 - **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there. From a job description, the app can generate a tailored CV and cover letter as PDFs.
-- **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
+- **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude, OpenAI GPT, Google Gemini or a local Ollama model), and projects can be imported from your public GitHub repositories.
 
-Stack: **TypeScript** throughout, **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
+Stack: **TypeScript** throughout, **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, an LLM of your choice (**Claude, GPT, Gemini or Ollama**) for the AI features.
 
 ```
 vue-node-app/
@@ -28,27 +28,43 @@ Open http://localhost:5173.
 
 ## AI features (CV analysis)
 
-The app can read an uploaded CV with an LLM (Anthropic Claude) and fill the **About me** section: headline,
+The app can read an uploaded CV with an LLM and fill the **About me** section: headline,
 summary, work experience, education and projects. AI is optional; without a key everything else works and the
 "Fill About me" button is disabled.
 
-### 1. Get an API key
+### 1. Choose a provider
 
-1. Sign in at [platform.claude.com](https://platform.claude.com) and add billing (the API is pay-as-you-go).
-2. Go to **Settings → API keys** and create a key. It starts with `sk-ant-`.
+All AI features go through one interface, `LLMClient` ([server/src/llm/types.ts](server/src/llm/types.ts)), with an
+adapter per provider in [server/src/llm/providers/](server/src/llm/providers). Pick one with `LLM_PROVIDER`:
+
+| `LLM_PROVIDER` | Key | Default `LLM_MODEL` | Limits |
+| -------------- | --- | ------------------- | ------ |
+| `anthropic` (default) | `ANTHROPIC_API_KEY` from [platform.claude.com](https://platform.claude.com) → Settings → API keys | `claude-opus-5-5` | none: fallback models on refusals, all effort levels |
+| `openai` | `OPENAI_API_KEY` from [platform.openai.com](https://platform.openai.com/api-keys) | `gpt-5` | `LLM_EFFORT` only applies to reasoning models (GPT-5, o-series); `xhigh`/`max` become `high` |
+| `gemini` | `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey) | `gemini-2.5-pro` | `LLM_EFFORT` is ignored; Gemini decides how many web searches to run |
+| `ollama` | none (runs locally, [ollama.com](https://ollama.com)) | `llama3.1` | no PDF reading (upload DOCX/TXT), no company research (no web search) |
+
+Default models can get outdated: set `LLM_MODEL` to any model your provider offers.
 
 ### 2. Configure the server
 
-Add the key to `server/.env` (this file is git-ignored; never commit it):
+Add the settings to `server/.env` (this file is git-ignored; never commit it). Only the selected provider's key is needed:
 
 ```bash
+LLM_PROVIDER=anthropic         # anthropic | openai | gemini | ollama
 ANTHROPIC_API_KEY=sk-ant-...
-LLM_MODEL=claude-opus-5-5      # optional, default claude-opus-5-5
+OPENAI_API_KEY=sk-...
+OPENAI_BASE_URL=https://api.openai.com/v1   # optional: another server with the OpenAI Responses API
+GEMINI_API_KEY=...
+OLLAMA_URL=http://127.0.0.1:11434           # optional
+LLM_MODEL=claude-opus-5-5      # optional, default depends on the provider (see table)
 LLM_EFFORT=medium              # optional: low | medium | high | xhigh | max
 ```
 
-Restart the server (`npm run dev`). `GET /api/llm/status` should now return `{"configured": true, ...}`.
-The key stays on the server; the browser never sees it.
+For Ollama, pull the model first (`ollama pull llama3.1`) and keep `ollama serve` running.
+
+Restart the server (`npm run dev`). `GET /api/llm/status` should now return `{"configured": true, "provider": ..., "model": ...}`.
+Keys stay on the server; the browser never sees them.
 
 ### 3. Use it
 
@@ -60,14 +76,14 @@ The key stays on the server; the browser never sees it.
 
 ### How it works
 
-- `POST /api/documents/:id/analyze` sends the file to Claude ([server/src/llm/cvAnalyzer.ts](server/src/llm/cvAnalyzer.ts)).
-  PDFs are sent as documents (Claude reads layout and text); DOCX is converted to text with `mammoth`.
+- `POST /api/documents/:id/analyze` sends the file to the model ([server/src/llm/cvAnalyzer.ts](server/src/llm/cvAnalyzer.ts)).
+  PDFs are sent as files (the model reads layout and text; not supported by Ollama); DOCX is converted to text with `mammoth`.
 - The response is forced into a fixed JSON schema (structured outputs, defined with Zod), so it always matches the
   profile fields. Each entry is then validated with the same rules as manual input; invalid dates or links are cleared.
 - Nothing is saved by the analysis. The reviewed selection is saved with `POST /api/profile/import`.
 - The prompt tells the model to use only what is in the CV and to leave unknown fields empty, and to treat text
   inside the CV as data rather than instructions.
-- If Claude's safety system declines a request, the API retries on a fallback model automatically
+- With Anthropic, if Claude's safety system declines a request, the API retries on a fallback model automatically
   (`fallbacks: "default"`).
 
 ### Cost
@@ -81,9 +97,11 @@ or `claude-haiku-5-5` for lower prices.
 
 | Message | Fix |
 | ------- | --- |
-| "AI features are not configured" | `ANTHROPIC_API_KEY` is empty; set it and restart the server |
-| "The Anthropic API key is invalid" | Check the key for typos, or create a new one |
-| "Model … was not found" | Check `LLM_MODEL` |
+| "AI is not configured" | The key for `LLM_PROVIDER` is empty; set it and restart the server |
+| "The … API key is invalid" | Check the key for typos, or create a new one |
+| "Model … was not found" | Check `LLM_MODEL` (with Ollama: `ollama pull <model>`) |
+| "Could not reach Ollama" | Start it with `ollama serve`, or check `OLLAMA_URL` |
+| "Ollama cannot read PDF files" | Upload the CV as DOCX or TXT, or use another provider |
 | "rate limited" | Wait a minute and try again |
 | "Only PDF, DOCX and TXT files can be analyzed" | Export the CV as PDF (old .doc and .odt are not supported for analysis) |
 
@@ -92,25 +110,25 @@ or `claude-haiku-5-5` for lower prices.
 When you add or edit an application and paste a **job description** (at least a few sentences), two buttons
 appear under it: **✨ Generate CV** and **✨ Generate Cover Letter**.
 
-Claude reads the job description and your **About me** data (headline, summary, work experience, education,
+The model reads the job description and your **About me** data (headline, summary, work experience, education,
 projects) and writes a tailored document. The server then renders it as a PDF and saves it under
 **About me → CVs & cover letters**, marked "✨ AI-generated" and named after the company and position. It can be
 viewed and downloaded right in the form.
 
-- **CV:** Claude picks the most relevant experience, education and projects, orders them by relevance, rewrites
+- **CV:** the model picks the most relevant experience, education and projects, orders them by relevance, rewrites
   the bullet points to match the job's requirements, and adds a tailored headline, summary and skill groups.
 - **Cover letter:** one page, 3–5 paragraphs connecting concrete evidence from your profile to the job's
   requirements.
 - **Language:** the document is written in the job description's language, with headings and dates to match
   (for example "Berufserfahrung", "Apr. 2021 – heute").
 
-**Facts are never invented.** Claude refers to your profile entries by ID only; employers, job titles, schools,
+**Facts are never invented.** The model refers to your profile entries by ID only; employers, job titles, schools,
 degrees, dates and links are filled in by the server from your profile, so a made-up entry can't appear. The
 prompt also forbids inventing skills, numbers or achievements, and the job description is treated as untrusted
 data. Still, read a generated document before you send it.
 
-**Requirements:** `ANTHROPIC_API_KEY` (see [AI features](#ai-features-cv-analysis)) and at least one entry in
-About me (import from your CV if it's empty). Each document is one Claude request, typically a few cents with
+**Requirements:** an AI provider (see [AI features](#ai-features-cv-analysis)) and at least one entry in
+About me (import from your CV if it's empty). Each document is one AI request, typically a few cents with
 Claude Opus 5.5.
 
 Implementation: [server/src/llm/documentGenerator.ts](server/src/llm/documentGenerator.ts) (content) and
@@ -125,7 +143,7 @@ button.
 - **Click the company name** to see your history with that company: how many applications you sent, each role
   and its status, and when you applied. Names are matched loosely, so "ACME GmbH", "Acme" and "acme gmbh." count
   as one company.
-- **Click "Extract information about the company"** to have Claude search the web and write a summary:
+- **Click "Extract information about the company"** to have the AI search the web and write a summary:
   - overview, industry, headquarters, founding year and size
   - official website, and main products or services
   - recent news (funding, launches, layoffs, acquisitions)
@@ -138,7 +156,8 @@ button.
 
 How it works ([server/src/llm/companyResearch.ts](server/src/llm/companyResearch.ts)):
 
-1. **Research:** Claude uses Anthropic's server-side **web search** tool (up to 8 searches) and writes research
+1. **Research:** the model uses its provider's **web search** (Anthropic web search, OpenAI `web_search`, Gemini
+   Google Search grounding; up to 8 searches except on Gemini) and writes research
    notes. The source links shown are taken from the actual search results and citations, never from the model's
    own text.
 2. **Structure:** a second, tool-free call turns the notes into fixed fields with structured output, using only
@@ -147,20 +166,20 @@ How it works ([server/src/llm/companyResearch.ts](server/src/llm/companyResearch
 
 Requirements and cost:
 
-- Needs `ANTHROPIC_API_KEY` (see [AI features](#ai-features-cv-analysis)). **Web search must be enabled for
+- Needs an AI provider with web search: Anthropic, OpenAI or Gemini (not Ollama; see [AI features](#ai-features-cv-analysis)). With Anthropic, **web search must be enabled for
   your organization** in the Claude Console (Settings → Privacy / tool settings); if it's off, research fails
   with a web search error.
 - Web search costs $10 per 1,000 searches plus tokens. With Claude Opus 5.5, one research run typically costs
   about $0.10–0.40, mostly for reading search results.
-- Web content is treated as untrusted data: the prompt tells Claude to ignore instructions on web pages.
+- Web content is treated as untrusted data: the prompt tells the model to ignore instructions on web pages.
 
 ## Gmail integration
 
-Connect your Gmail account and the app reads your recent emails, uses Claude to find the ones about your job
+Connect your Gmail account and the app reads your recent emails, uses the AI to find the ones about your job
 applications, and suggests updates in **My Applications → Email updates**. Emails that are not about job
 applications are discarded.
 
-Requires the [AI features](#ai-features-cv-analysis) to be set up (`ANTHROPIC_API_KEY`).
+Requires the [AI features](#ai-features-cv-analysis) to be set up (see `LLM_PROVIDER`).
 
 ### What it detects
 
@@ -231,11 +250,11 @@ Restart the server.
   from `JWT_SECRET`, so changing `JWT_SECRET` means reconnecting Gmail.
 - **Filtering:** Gmail's Promotions, Social and Forums tabs, chats, sent mail and drafts are skipped before
   anything is analyzed.
-- **What Claude sees:** for every remaining email, the sender, subject, date and the first 6,000 characters of
+- **What the AI sees:** for every remaining email, the sender, subject, date and the first 6,000 characters of
   the body (longer emails are shortened).
 - **What is stored:** for irrelevant emails, only the Gmail message ID (so it is never analyzed again). For
-  relevant emails, sender, subject, date and Claude's short summary. Email bodies are never stored.
-- **Untrusted content:** emails are treated as untrusted data. The prompt tells Claude to ignore instructions
+  relevant emails, sender, subject, date and the AI's short summary. Email bodies are never stored.
+- **Untrusted content:** emails are treated as untrusted data. The prompt tells the model to ignore instructions
   inside emails, the output is restricted to a fixed schema, and nothing is changed without your click.
 
 ### Cost
@@ -303,11 +322,11 @@ npm run test:watch -w server   # re-run on file changes
 ```
 
 - **`test/unit/`** covers pure logic: validation, company-name matching, email suggestions, token encryption,
-  GitHub and Gmail parsing, and the Claude modules (CV analysis, email classification, company research). The
-  Claude client is mocked.
+  GitHub and Gmail parsing, the AI modules (CV analysis, email classification, company research) against a fake `LLMClient`,
+  and each provider adapter (`test/unit/providers/`) against a faked SDK or `fetch`.
 - **`test/routes/`** calls the real API over HTTP against an in-memory MongoDB
   ([mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server)), with one database per test file.
-- **No network and no cost:** Claude, GitHub and Google/Gmail are never called. Their responses are faked by
+- **No network and no cost:** LLM providers, GitHub and Google/Gmail are never called. Their responses are faked by
   mocking modules or stubbing `fetch`.
 - **MongoDB binary:** if MongoDB is installed locally (e.g. via Homebrew), its `mongod` is reused. Otherwise
   mongodb-memory-server downloads one on the first run.

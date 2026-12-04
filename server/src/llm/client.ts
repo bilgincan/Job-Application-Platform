@@ -1,60 +1,66 @@
-import Anthropic from '@anthropic-ai/sdk';
+// Creates the LLMClient for the provider chosen in server/.env (LLM_PROVIDER).
 import type { Response } from 'express';
 import { config } from '../config.ts';
+import { LlmError } from './errors.ts';
+import type { LLMClient, LlmProvider } from './types.ts';
+import { AnthropicClient } from './providers/anthropic.ts';
+import { OpenAiClient } from './providers/openai.ts';
+import { GeminiClient } from './providers/gemini.ts';
+import { OllamaClient } from './providers/ollama.ts';
 
-let client: Anthropic | null = null;
+export { LlmError } from './errors.ts';
 
-/** True when an API key is configured (see server/.env). */
-export const llmConfigured = (): boolean => Boolean(config.anthropicApiKey);
+let client: LLMClient | null = null;
+let clientSettings = ''; // the settings `client` was created with
 
-/** Lazily created Anthropic client; null when no key is configured. */
-export function getClient(): Anthropic | null {
+/** The env variable holding the key for each provider (Ollama runs locally and needs none). */
+const KEY_VARS: Record<LlmProvider, string> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  ollama: '',
+};
+
+function apiKey(provider: LlmProvider): string {
+  if (provider === 'anthropic') return config.anthropicApiKey;
+  if (provider === 'openai') return config.openaiApiKey;
+  if (provider === 'gemini') return config.geminiApiKey;
+  return '';
+}
+
+/** True when the selected provider can be used (it has a key, or needs none). */
+export const llmConfigured = (): boolean => config.llmProvider === 'ollama' || Boolean(apiKey(config.llmProvider));
+
+/** Builds a client for a provider from the current config. */
+export function createClient(provider: LlmProvider = config.llmProvider): LLMClient {
+  const model = config.llmModel;
+  switch (provider) {
+    case 'anthropic': return new AnthropicClient({ apiKey: config.anthropicApiKey, model });
+    case 'openai': return new OpenAiClient({ apiKey: config.openaiApiKey, model, baseUrl: config.openaiBaseUrl });
+    case 'gemini': return new GeminiClient({ apiKey: config.geminiApiKey, model });
+    case 'ollama': return new OllamaClient({ model, baseUrl: config.ollamaUrl });
+  }
+}
+
+/** The client for the configured provider (created once per settings); null when not configured. */
+export function getClient(): LLMClient | null {
   if (!llmConfigured()) return null;
-  client ??= new Anthropic({ apiKey: config.anthropicApiKey, timeout: 5 * 60 * 1000, maxRetries: 2 });
+  const settings = [config.llmProvider, config.llmModel, apiKey(config.llmProvider), config.openaiBaseUrl, config.ollamaUrl].join('|');
+  if (!client || settings !== clientSettings) {
+    client = createClient();
+    clientSettings = settings;
+  }
   return client;
 }
 
-/** Thrown for problems the user can fix (missing key, unsupported file…). */
-export class LlmError extends Error {
-  status: number;
-
-  constructor(message: string, status = 400) {
-    super(message);
-    this.status = status;
-  }
+/** The error for a feature that needs AI when no provider is configured. */
+export function notConfigured(task: string): LlmError {
+  return new LlmError(`AI is not configured. Set ${KEY_VARS[config.llmProvider]} in server/.env (see LLM_PROVIDER) to ${task}.`, 503);
 }
 
-/** Token counts reported back to the client. */
-export interface TokenUsage {
-  inputTokens: number;
-  outputTokens: number;
-}
-
-/** Translate SDK errors into messages that make sense in the UI. */
+/** LlmErrors as they are; anything else is not an LLM error (null). */
 export function toLlmError(err: unknown): LlmError | null {
-  if (err instanceof LlmError) return err;
-  if (err instanceof Anthropic.AuthenticationError) {
-    return new LlmError('The Anthropic API key is invalid. Check ANTHROPIC_API_KEY in server/.env.', 503);
-  }
-  if (err instanceof Anthropic.PermissionDeniedError) {
-    return new LlmError('The Anthropic API key does not have access to this model.', 503);
-  }
-  if (err instanceof Anthropic.NotFoundError) {
-    return new LlmError(`Model "${config.llmModel}" was not found. Check LLM_MODEL in server/.env.`, 503);
-  }
-  if (err instanceof Anthropic.RateLimitError) {
-    return new LlmError('The AI service is rate limited right now. Please try again in a minute.', 429);
-  }
-  if (err instanceof Anthropic.BadRequestError) {
-    return new LlmError(`The AI service rejected the request: ${err.message}`, 400);
-  }
-  if (err instanceof Anthropic.APIConnectionError) {
-    return new LlmError('Could not reach the AI service. Check your internet connection.', 502);
-  }
-  if (err instanceof Anthropic.APIError) {
-    return new LlmError(`The AI service returned an error (${err.status}). Please try again.`, 502);
-  }
-  return null; // not an LLM error: let the generic handler deal with it
+  return err instanceof LlmError ? err : null;
 }
 
 /** For asyncHandler: answers the request when the error is an LLM error. */

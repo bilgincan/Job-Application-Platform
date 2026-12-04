@@ -127,7 +127,7 @@ onMounted(async () => {
       </div>
       <div class="email-actions">
         <template v-if="status.connected">
-          <button :disabled="syncing || !status.aiConfigured" :title="status.aiConfigured ? '' : 'Set ANTHROPIC_API_KEY in server/.env'" @click="sync">
+          <button :disabled="syncing || !status.aiConfigured" :title="status.aiConfigured ? '' : 'Set up an AI provider in server/.env (see README)'" @click="sync">
             {{ syncing ? 'Checking…' : 'Check emails' }}
           </button>
           <button class="link inline" @click="disconnect">Disconnect</button>
@@ -137,7 +137,7 @@ onMounted(async () => {
     </div>
 
     <p v-if="status.connected && !status.aiConfigured" class="ai-off">
-      ✨ Email analysis needs AI. Add an Anthropic API key to <code>server/.env</code>.
+      ✨ Email analysis needs AI. Set up an AI provider in <code>server/.env</code>.
     </p>
     <p v-if="syncing" class="meta">Reading and analyzing your emails… this can take a minute.</p>
     <p v-if="message" :class="message.type === 'error' ? 'error' : 'notice'">{{ message.text }}</p>

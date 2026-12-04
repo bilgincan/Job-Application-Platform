@@ -5,6 +5,7 @@ export function normalizeCompany(name) {
   return String(name || '')
     .toLowerCase()
     .normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1') // dotted abbreviations: "s.a." -> "sa.", "b.v." -> "bv."
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9 ]/g, ' ')
     .replace(LEGAL, ' ')

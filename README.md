@@ -246,6 +246,28 @@ no extra permissions and set it in `server/.env`:
 GITHUB_TOKEN=github_pat_...
 ```
 
+## Tests
+
+The backend has unit and API tests ([Vitest](https://vitest.dev) + [Supertest](https://github.com/ladjs/supertest)) in `server/test/`:
+
+```bash
+npm test                 # run all backend tests
+npm run test:coverage    # with coverage report (fails below 60%)
+npm run test:watch -w server   # re-run on file changes
+```
+
+- **`test/unit/`** covers pure logic: validation, company-name matching, email suggestions, token encryption,
+  GitHub and Gmail parsing, and the Claude modules (CV analysis, email classification, company research). The
+  Claude client is mocked.
+- **`test/routes/`** calls the real API over HTTP against an in-memory MongoDB
+  ([mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server)), with one database per test file.
+- **No network and no cost:** Claude, GitHub and Google/Gmail are never called. Their responses are faked by
+  mocking modules or stubbing `fetch`.
+- **MongoDB binary:** if MongoDB is installed locally (e.g. via Homebrew), its `mongod` is reused. Otherwise
+  mongodb-memory-server downloads one on the first run.
+- **Coverage:** the minimum is 60% for lines, statements, functions and branches, enforced in
+  [server/vitest.config.js](server/vitest.config.js). The HTML report is written to `server/coverage/`.
+
 ## Production
 
 ```bash

@@ -1,0 +1,59 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../../src/llm/client.js', async (importOriginal) => ({ ...(await importOriginal()), getClient: vi.fn() }));
+const { getClient } = await import('../../src/llm/client.js');
+const { classifyEmails, EMAIL_CATEGORIES } = await import('../../src/llm/emailClassifier.js');
+
+const email = (i, text = 'body') => ({ id: `m${i}`, from: 'a@b.c', subject: `Subject ${i}`, date: new Date('2026-12-01'), text });
+const ids = (content) => [...content.matchAll(/<email id="([^"]+)">/g)].map((m) => m[1]);
+
+let parse;
+beforeEach(() => {
+  // Classify every email in the request as a rejection from "Acme"
+  parse = vi.fn(async (req) => ({
+    stop_reason: 'end_turn',
+    parsed_output: { results: ids(req.messages[0].content).map((id) => ({ id, category: 'rejection', company: 'Acme', position: '', summary: 's', eventDate: '' })) },
+    usage: { input_tokens: 100, output_tokens: 10 },
+  }));
+  getClient.mockReturnValue({ beta: { messages: { parse } } });
+});
+
+describe('classifyEmails', () => {
+  it('classifies in batches of 10 and sums usage', async () => {
+    const emails = Array.from({ length: 23 }, (_, i) => email(i));
+    const { byId, usage } = await classifyEmails(emails);
+    expect(parse).toHaveBeenCalledTimes(3);
+    expect(byId.size).toBe(23);
+    expect(byId.get('m5').category).toBe('rejection');
+    expect(usage).toEqual({ inputTokens: 300, outputTokens: 30 });
+    const req = parse.mock.calls[0][0];
+    expect(req.output_config.effort).toBe('low');
+    expect(req.system).toMatch(/not_job_related/);
+    expect(EMAIL_CATEGORIES).toContain('not_job_related');
+  });
+
+  it('shortens long bodies and ignores results for unknown ids', async () => {
+    parse.mockImplementationOnce(async (req) => {
+      expect(req.messages[0].content).toContain('[…email shortened]');
+      return {
+        stop_reason: 'end_turn',
+        parsed_output: { results: [{ id: 'm0', category: 'offer', company: 'X', position: '', summary: '', eventDate: '' }, { id: 'injected', category: 'offer', company: '', position: '', summary: '', eventDate: '' }] },
+        usage: { input_tokens: 1, output_tokens: 1 },
+      };
+    });
+    const { byId } = await classifyEmails([email(0, 'x'.repeat(7000))]);
+    expect([...byId.keys()]).toEqual(['m0']);
+  });
+
+  it('skips a refused batch (retried next sync) and fails on unreadable output', async () => {
+    parse.mockResolvedValueOnce({ stop_reason: 'refusal', usage: { input_tokens: 1, output_tokens: 0 } });
+    expect((await classifyEmails([email(1)])).byId.size).toBe(0);
+    parse.mockResolvedValueOnce({ stop_reason: 'end_turn', parsed_output: null, usage: { input_tokens: 1, output_tokens: 0 } });
+    await expect(classifyEmails([email(1)])).rejects.toThrow(/could not be read/);
+  });
+
+  it('requires an API key', async () => {
+    getClient.mockReturnValue(null);
+    await expect(classifyEmails([email(1)])).rejects.toMatchObject({ status: 503 });
+  });
+});

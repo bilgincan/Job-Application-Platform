@@ -1,0 +1,15 @@
+**/node_modules
+**/dist
+**/coverage
+**/.vite
+**/*.tsbuildinfo
+**/*.log
+**/.env
+server/uploads
+server/test
+.git
+.claude
+.DS_Store
+docker-compose.yml
+Dockerfile
+README.md

@@ -314,6 +314,27 @@ npm run test:watch -w server   # re-run on file changes
 - **Coverage:** the minimum is 60% for lines, statements, functions and branches, enforced in
   [server/vitest.config.ts](server/vitest.config.ts). The HTML report is written to `server/coverage/`.
 
+## Docker
+
+The whole stack (the app plus MongoDB) starts with one command. You only need Docker:
+
+```bash
+docker compose up --build
+```
+
+Open http://localhost:3000. Express serves the API and the built Vue client from one container, and MongoDB runs
+in a second one.
+
+- **Settings:** if `server/.env` exists, the app reads it (Anthropic key, Gmail, GitHub token…). Compose overrides
+  the values that differ in a container: `MONGODB_URI` points at the `mongo` service, and `CLIENT_URL` is empty
+  because the client is served from the same origin.
+- **JWT secret:** if `JWT_SECRET` isn't set, one is generated on the first start and kept in the `app-data` volume.
+- **Data:** the database, uploaded files and the generated secret are kept in named volumes (`mongo-data`,
+  `uploads`, `app-data`). `docker compose down` keeps them; `docker compose down -v` deletes them.
+- **Port:** set `APP_PORT` to use another host port, e.g. `APP_PORT=8080 docker compose up`. If you use Gmail,
+  change `GOOGLE_REDIRECT_URI` to match.
+- MongoDB isn't exposed on the host, so it won't clash with a local `mongod` on 27017.
+
 ## Production
 
 ```bash

@@ -40,7 +40,7 @@ router.post('/login', async (req, res, next) => {
     const password = String(req.body?.password ?? '');
     if (!login || !password) return res.status(400).json({ error: 'Email (or username) and password are required' });
 
-    const user = await User.findOne(login.includes('@') ? { email: login } : { username: login }).select('+password');
+    const user = await User.findOne({ ...(login.includes('@') ? { email: login } : { username: login }), deletedAt: null }).select('+password');
     if (!user || !(await user.comparePassword(password))) {
       return res.status(401).json({ error: 'Invalid login or password' });
     }

@@ -100,6 +100,8 @@ export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map
         limitReached = true;
         break;
       }
+      // Other workers may have taken the remaining batches while this one waited for the budget check
+      if (next >= batches.length || limitReached) break;
       const batch = batches[next++];
       const { results, usage: u } = await classifyBatch(client!, batch);
       usage.inputTokens += u.input_tokens;

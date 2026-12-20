@@ -71,3 +71,14 @@ describe('monthly AI limit', () => {
     expect(usage.recordUsage).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('budget check between batches', () => {
+  it('does not take a batch that another worker already took while it waited', async () => {
+    const usage = await import('../../src/llm/usage.ts');
+    asMock(usage.budgetExceeded).mockImplementation(() => new Promise((r) => setTimeout(() => r(false), 20)));
+    const { byId, limitReached } = await classifyEmails(Array.from({ length: 15 }, (_, i) => email(i))); // 2 batches, 3 workers
+    expect(limitReached).toBe(false);
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(byId.size).toBe(15);
+  });
+});

@@ -3,14 +3,28 @@ import { config } from '../config.ts';
 import AuditLog from '../models/AuditLog.ts';
 import User from '../models/User.ts';
 
+/** The built-in default password, plus the configured initial one when ADMIN_PASSWORD overrides it. */
+export const BUILTIN_ADMIN_PASSWORD = '$adm23in67';
+const defaultPasswords = () => [...new Set([BUILTIN_ADMIN_PASSWORD, config.admin.password])];
+
+/** True if the user (loaded with +password) still uses a default admin password, whatever their username. */
+export async function usesDefaultPassword(user: { comparePassword(p: string): Promise<boolean> } | null): Promise<boolean> {
+  if (!user) return false;
+  for (const p of defaultPasswords()) if (await user.comparePassword(p)) return true;
+  return false;
+}
+
 export type SeedResult = 'created' | 'exists' | 'conflict';
 
 export async function ensureDefaultAdmin(log: (msg: string) => void = console.log): Promise<SeedResult> {
   const { username, password, email, name } = config.admin;
-  if (await User.exists({ role: 'admin' })) {
-    const admin = await User.findOne({ username, role: 'admin' }).select('+password');
-    if (admin && (await admin.comparePassword(password)) && password === '$adm23in67') {
-      log(`WARNING: the admin account "${username}" still uses the default password. Change it in the admin dashboard.`);
+  const admins = await User.find({ role: 'admin', deletedAt: null }).select('+password');
+  if (admins.length) {
+    // Check every admin, not only the one named ADMIN_USERNAME: the username may have been changed
+    for (const admin of admins) {
+      if (await usesDefaultPassword(admin)) {
+        log(`WARNING: the admin account "${admin.username || admin.email}" still uses the default password. Change it in the admin dashboard.`);
+      }
     }
     return 'exists';
   }

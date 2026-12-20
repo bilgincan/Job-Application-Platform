@@ -16,6 +16,8 @@ interface UserFields {
   /** Bumped to sign out all sessions (password reset, role change). Tokens carry it as `ver`. */
   tokenVersion: number;
   lastLoginAt?: Date | null;
+  /** Set when an admin deletes the account; the data is purged in the background (services/userData.ts) */
+  deletedAt?: Date | null;
   /** "default" = the app-wide default limit, "custom" = llmMonthlyLimit, "unlimited" = no per-user limit */
   llmLimitMode: LlmLimitMode;
   llmMonthlyLimit?: number | null;
@@ -50,6 +52,7 @@ const userSchema = new mongoose.Schema<UserFields, UserModel, UserMethods>(
     role: { type: String, enum: ROLES, default: 'user' },
     tokenVersion: { type: Number, default: 0 },
     lastLoginAt: { type: Date, default: null },
+    deletedAt: { type: Date, default: null },
     llmLimitMode: { type: String, enum: LLM_LIMIT_MODES, default: 'default' },
     llmMonthlyLimit: { type: Number, default: null },
   },

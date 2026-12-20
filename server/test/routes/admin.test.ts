@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import jwt from 'jsonwebtoken';
@@ -193,5 +193,63 @@ describe('impersonation', () => {
     await api().patch(`/api/admin/users/${other.id}`).set(admin.auth).send({ role: 'user' });
     expect((await api().get('/api/auth/me').set({ Authorization: `Bearer ${token}` })).status).toBe(401);
     expect((await api().post('/api/admin/users/nope/impersonate').set(admin.auth)).status).toBe(404);
+  });
+});
+
+describe('review fixes', () => {
+  it('ends impersonation sessions when the admin\'s password is reset', async () => {
+    const kim = await registerUser({ name: 'Kim' });
+    const second = (await api().post('/api/admin/users').set(admin.auth).send({ name: 'Lea', email: 'lea@example.com', role: 'admin', password: 'lea-password' })).body.user;
+    const leaAuth = { Authorization: `Bearer ${(await login('lea@example.com', 'lea-password')).body.token}` };
+    const token = (await api().post(`/api/admin/users/${kim.user.id}/impersonate`).set(leaAuth)).body.token;
+    const as = { Authorization: `Bearer ${token}` };
+    expect((await api().get('/api/auth/me').set(as)).status).toBe(200);
+    // Lea's account is compromised: the first admin resets her password
+    await api().post(`/api/admin/users/${second.id}/reset-password`).set(admin.auth).send({});
+    expect((await api().get('/api/auth/me').set(as)).status).toBe(401);
+    expect((await api().get('/api/applications').set(as)).body.error).toMatch(/impersonation session is no longer valid/);
+  });
+
+  it('never leaves the app without an admin when admins demote or delete each other at once', async () => {
+    const mk = async (name: string) => {
+      const u = (await api().post('/api/admin/users').set(admin.auth).send({ name, email: `${name.toLowerCase()}@example.com`, role: 'admin', password: 'admin-pass-123' })).body.user;
+      return { id: u.id, auth: { Authorization: `Bearer ${(await login(`${name.toLowerCase()}@example.com`, 'admin-pass-123')).body.token}` } };
+    };
+    const [a, b] = [await mk('Max'), await mk('Noa')];
+    // Leave only Max and Noa as admins
+    await mongoose.connection.db!.collection('users').updateMany({ role: 'admin', _id: { $nin: [a.id, b.id].map((id) => new mongoose.Types.ObjectId(id)) } }, { $set: { role: 'user' } });
+    const [r1, r2] = await Promise.all([
+      api().patch(`/api/admin/users/${b.id}`).set(a.auth).send({ role: 'user' }),
+      api().patch(`/api/admin/users/${a.id}`).set(b.auth).send({ role: 'user' }),
+    ]);
+    expect([r1.status, r2.status].sort()).toEqual([200, 403]); // the second one is no longer an admin
+    expect(await mongoose.connection.db!.collection('users').countDocuments({ role: 'admin', deletedAt: null })).toBe(1);
+
+    // Same with deletions: re-promote and let both delete each other at once
+    const survivor = r1.status === 200 ? a : b;
+    const other = survivor === a ? b : a;
+    await mongoose.connection.db!.collection('users').updateOne({ _id: new mongoose.Types.ObjectId(other.id) }, { $set: { role: 'admin' }, $inc: { tokenVersion: 1 } });
+    const otherAuth = { Authorization: `Bearer ${(await login(other === a ? 'max@example.com' : 'noa@example.com', 'admin-pass-123')).body.token}` };
+    const [d1, d2] = await Promise.all([
+      api().delete(`/api/admin/users/${other.id}`).set(survivor.auth),
+      api().delete(`/api/admin/users/${survivor.id}`).set(otherAuth),
+    ]);
+    // One deletion wins. The other admin is then refused: 401 if they were deleted first, 403 if they lost the role
+    const statuses = [d1.status, d2.status];
+    expect(statuses.filter((x) => x === 204)).toHaveLength(1);
+    expect(statuses.find((x) => x !== 204)).toBeOneOf([401, 403]);
+    expect(await mongoose.connection.db!.collection('users').countDocuments({ role: 'admin', deletedAt: null })).toBe(1);
+    // restore the default admin for later tests
+    await mongoose.connection.db!.collection('users').updateOne({ username: 'admin' }, { $set: { role: 'admin' } });
+  });
+
+  it('detects the default password whatever the admin\'s username is', async () => {
+    const res = await api().post('/api/admin/users').set(admin.auth).send({ name: 'Old', email: 'old@example.com', username: 'renamed', role: 'admin', password: '$adm23in67' });
+    const oldAuth = { Authorization: `Bearer ${(await login('renamed', '$adm23in67')).body.token}` };
+    expect((await api().get('/api/admin/status').set(oldAuth)).body.usingDefaultPassword).toBe(true);
+    const log = vi.fn();
+    await ensureDefaultAdmin(log);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/"renamed" still uses the default password/));
+    await api().delete(`/api/admin/users/${res.body.user.id}`).set(admin.auth);
   });
 });

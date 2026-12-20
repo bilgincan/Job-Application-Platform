@@ -12,13 +12,14 @@ import GmailConnection from '../models/GmailConnection.ts';
 import User, { LLM_LIMIT_MODES, ROLES, USERNAME_RE, type LlmLimitMode, type Role, type UserDoc } from '../models/User.ts';
 import { LLM_FEATURES } from '../models/LlmUsage.ts';
 import { effectiveLimit, getLlmSettings, monthKey, monthStart, nextMonthStart, parseMonth, saveLlmSettings, sumUsage } from '../llm/usage.ts';
-import { deleteUserData } from '../services/userData.ts';
+import { deleteUserData, scheduleUserPurge } from '../services/userData.ts';
+import { usesDefaultPassword } from '../services/adminSeed.ts';
+import { LockTimeoutError, withLock } from '../services/locks.ts';
 
 const router = Router();
 router.use(requireAuth, requireAdmin);
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const DEFAULT_PASSWORD = '$adm23in67';
 
 /** Random password without look-alike characters (for "generate" in add/reset). */
 export function generatePassword(length = 14): string {
@@ -32,12 +33,33 @@ async function audit(req: Request, action: AuditAction, target: UserDoc | null, 
 }
 
 async function findUser(req: Request, res: Response): Promise<UserDoc | null> {
-  const user = mongoose.isValidObjectId(req.params.id) ? await User.findById(req.params.id) : null;
+  const user = mongoose.isValidObjectId(req.params.id) ? await User.findOne({ _id: req.params.id, deletedAt: null }) : null;
   if (!user) res.status(404).json({ error: 'User not found' });
   return user;
 }
 
-const adminCount = () => User.countDocuments({ role: 'admin' });
+const adminCount = () => User.countDocuments({ role: 'admin', deletedAt: null });
+
+// Changes that can remove admins (role changes, deletions) run one at a time, so two admins can't demote or
+// delete each other at the same moment and leave no admin. Inside the lock the acting admin is checked again,
+// because they may have lost the role while waiting.
+async function asAdminChange(req: Request, res: Response, fn: () => Promise<unknown>): Promise<void> {
+  try {
+    await withLock('admin-membership', async () => {
+      if (!(await User.exists({ _id: req.userId, role: 'admin', deletedAt: null }))) {
+        res.status(403).json({ error: 'Administrator access required' });
+        return;
+      }
+      await fn();
+    });
+  } catch (err) {
+    if (err instanceof LockTimeoutError) {
+      res.status(503).json({ error: 'Another admin change is in progress. Please try again.' });
+      return;
+    }
+    throw err;
+  }
+}
 
 /** Validates name/email/username/role from the body. Only fields present are checked (for updates). */
 function readFields(body: Record<string, unknown> = {}, { partial }: { partial: boolean }) {
@@ -84,14 +106,13 @@ function readPassword(body: Record<string, unknown> = {}): { password: string; g
 
 router.get('/status', h(async (req, res) => {
   const me = await User.findById(req.userId).select('+password');
-  const usingDefaultPassword = Boolean(me?.username === config.admin.username && (await me.comparePassword(DEFAULT_PASSWORD)));
-  res.json({ usingDefaultPassword, users: await User.countDocuments(), admins: await adminCount() });
+  res.json({ usingDefaultPassword: await usesDefaultPassword(me), users: await User.countDocuments({ deletedAt: null }), admins: await adminCount() });
 }));
 
 router.get('/users', h(async (req, res) => {
   const q = String(req.query.q ?? '').trim().slice(0, 100);
-  const filter = q ? { $or: ['name', 'email', 'username'].map((f) => ({ [f]: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } })) } : {};
-  const users = await User.find(filter).sort({ createdAt: -1 }).limit(500);
+  const search = q ? { $or: ['name', 'email', 'username'].map((f) => ({ [f]: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } })) } : {};
+  const users = await User.find({ deletedAt: null, ...search }).sort({ createdAt: -1 }).limit(500);
   const ids = users.map((u) => u._id);
   const countBy = async (model: typeof Application | typeof Document) => new Map(
     (await model.aggregate<{ _id: mongoose.Types.ObjectId; n: number }>([{ $match: { user: { $in: ids } } }, { $group: { _id: '$user', n: { $sum: 1 } } }]))
@@ -132,7 +153,7 @@ router.post('/users', h(async (req, res) => {
   res.status(201).json({ user: user.toPublic(), generatedPassword: pw.generated ? pw.password : undefined });
 }));
 
-router.patch('/users/:id', h(async (req, res) => {
+router.patch('/users/:id', h((req, res) => asAdminChange(req, res, async () => {
   const user = await findUser(req, res);
   if (!user) return;
   const fields = readFields(req.body, { partial: true });
@@ -163,7 +184,7 @@ router.patch('/users/:id', h(async (req, res) => {
     await audit(req, 'user.update', user, changes.join(', '));
   }
   res.json({ user: user.toPublic() });
-}));
+})));
 
 router.post('/users/:id/reset-password', h(async (req, res) => {
   const user = await findUser(req, res);
@@ -181,16 +202,20 @@ router.post('/users/:id/reset-password', h(async (req, res) => {
   res.json({ ok: true, generatedPassword: pw.generated ? pw.password : undefined, token });
 }));
 
-router.delete('/users/:id', h(async (req, res) => {
+router.delete('/users/:id', h((req, res) => asAdminChange(req, res, async () => {
   const user = await findUser(req, res);
   if (!user) return;
   if (user.id === req.userId) return res.status(400).json({ error: 'You cannot delete your own account.' });
   if (user.role === 'admin' && (await adminCount()) <= 1) return res.status(400).json({ error: 'There must be at least one admin.' });
+  // Mark first: their sessions stop working, so no new requests can write data for them
+  user.deletedAt = new Date();
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  await user.save();
   const deleted = await deleteUserData(user._id);
-  await user.deleteOne();
   await audit(req, 'user.delete', user, `${deleted.applications} applications, ${deleted.documents} documents, ${deleted.emails} emails deleted`);
+  void scheduleUserPurge(user.id); // removes what still-running requests write, then the account itself
   res.status(204).end();
-}));
+})));
 
 // Sign in as another user to see the app as they do. The token is short-lived, names the admin
 // (`imp`), and can't be used for admin routes.
@@ -199,7 +224,12 @@ router.post('/users/:id/impersonate', h(async (req, res) => {
   if (!user) return;
   if (user.id === req.userId) return res.status(400).json({ error: 'You are already signed in as yourself.' });
   if (user.role === 'admin') return res.status(400).json({ error: 'Admins cannot be impersonated.' });
-  const token = jwt.sign({ sub: user.id, ver: user.tokenVersion ?? 0, imp: req.userId }, config.jwtSecret, { expiresIn: config.impersonationExpiresIn });
+  const admin = await User.findById(req.userId).select('tokenVersion');
+  const token = jwt.sign(
+    { sub: user.id, ver: user.tokenVersion ?? 0, imp: req.userId, impVer: admin?.tokenVersion ?? 0 },
+    config.jwtSecret,
+    { expiresIn: config.impersonationExpiresIn }
+  );
   await audit(req, 'user.impersonate', user, `session valid for ${config.impersonationExpiresIn}`);
   res.json({ token, user: user.toPublic() });
 }));
@@ -241,7 +271,7 @@ router.get('/llm/usage', h(async (req, res) => {
     sumUsage(range),
     sumUsage(range, 'feature'),
     sumUsage(range, 'user'),
-    User.find().select('name email username role llmLimitMode llmMonthlyLimit'),
+    User.find({ deletedAt: null }).select('name email username role llmLimitMode llmMonthlyLimit'),
   ]);
   const empty = { tokens: 0, inputTokens: 0, outputTokens: 0, webSearches: 0, calls: 0 };
   const rows = users.map((u) => {

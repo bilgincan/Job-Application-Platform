@@ -55,7 +55,10 @@ async function selectTab(key: Tab) {
   }
 }
 
-const me = computed(() => users.value.find((u) => u.isSelf) ?? null);
+// The signed-in admin. Taken from the session when a search hides them from the list, so the
+// default-password warning and "Change my password" don't depend on what is shown in the table.
+const me = computed<AdminUser | null>(() => users.value.find((u) => u.isSelf)
+  ?? (auth.user ? { ...auth.user, lastLoginAt: null, applications: 0, documents: 0, gmailConnected: false, isSelf: true } : null));
 
 function open(mode: DialogMode, user: AdminUser | null = null) {
   formError.value = '';

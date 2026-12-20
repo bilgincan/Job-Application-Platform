@@ -7,6 +7,7 @@ import { config } from '../config.ts';
 import GmailConnection from '../models/GmailConnection.ts';
 import EmailMessage, { EMAIL_STATUSES, type EmailMessageDoc, type EmailStatus } from '../models/EmailMessage.ts';
 import Application, { type ApplicationDoc } from '../models/Application.ts';
+import User from '../models/User.ts';
 import { encrypt, decrypt } from '../services/crypto.ts';
 import {
   gmailConfigured, buildAuthUrl, exchangeCode, refreshAccessToken, revokeToken, gmailApi, parseMessage, GmailError,
@@ -47,6 +48,7 @@ router.get('/callback', async (req, res) => {
     if (req.query.error) return back({ gmail: 'error', reason: req.query.error === 'access_denied' ? 'You cancelled the Google sign-in.' : String(req.query.error) });
     const { sub, purpose } = jwt.verify(String(req.query.state || ''), config.jwtSecret) as jwt.JwtPayload;
     if (purpose !== 'gmail-connect') throw new Error('bad state');
+    if (!(await User.exists({ _id: sub, deletedAt: null }))) throw new Error('account no longer exists');
 
     const tokens = await exchangeCode(String(req.query.code || ''));
     const { emailAddress } = await gmailApi(tokens.access_token).profile();

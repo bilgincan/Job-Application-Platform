@@ -8,11 +8,13 @@ import type {
 
 async function send(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
-  if (auth.token) headers.set('Authorization', `Bearer ${auth.token}`);
+  const sentToken = auth.token;
+  if (sentToken) headers.set('Authorization', `Bearer ${sentToken}`);
   const res = await fetch(`/api${path}`, { ...options, headers });
-  if (res.status === 401 && auth.token) {
-    // Token expired or invalid. An ended impersonation goes back to the admin's session.
-    if (auth.impersonator && stopImpersonation()) location.reload();
+  // Token expired or invalid. Only react if it is still the current token: a late 401 from a request sent
+  // with an earlier token (e.g. during an impersonation that has since ended) must not end the new session.
+  if (res.status === 401 && sentToken && sentToken === auth.token) {
+    if (auth.impersonator && stopImpersonation()) location.reload(); // ended impersonation → admin's session
     else clearSession();
   }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);

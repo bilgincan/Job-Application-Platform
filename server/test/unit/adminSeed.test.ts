@@ -38,3 +38,23 @@ describe('ensureDefaultAdmin', () => {
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/already used by another account/));
   });
 });
+
+describe('default password detection', () => {
+  it('also treats a configured ADMIN_PASSWORD as a default password', async () => {
+    const { usesDefaultPassword } = await import('../../src/services/adminSeed.ts');
+    await db().collection('users').deleteMany({});
+    const original = config.admin.password;
+    config.admin.password = 'my-initial-secret';
+    try {
+      const log = vi.fn();
+      expect(await ensureDefaultAdmin(log)).toBe('created');
+      expect(await ensureDefaultAdmin(log)).toBe('exists');
+      expect(log).toHaveBeenLastCalledWith(expect.stringMatching(/still uses the default password/));
+      const admin = await User.findOne({ username: 'admin' }).select('+password');
+      expect(await usesDefaultPassword(admin)).toBe(true);
+      expect(await usesDefaultPassword(null)).toBe(false);
+    } finally {
+      config.admin.password = original;
+    }
+  });
+});

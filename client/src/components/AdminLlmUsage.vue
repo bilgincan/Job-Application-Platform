@@ -2,7 +2,7 @@
 import { ref, reactive, computed, onMounted } from 'vue';
 import { api } from '../api.ts';
 import { errorMessage } from '../fields.ts';
-import { FEATURE_LABEL, formatTokens } from '../tokens.ts';
+import { FEATURE_LABEL, formatTokens, parseTokenLimit } from '../tokens.ts';
 import type { AdminLlmUsage, LlmLimitMode } from '../types.ts';
 
 // Admin → AI usage: monthly token usage per user and feature, the app-wide limits and per-user limits.
@@ -25,7 +25,6 @@ const limitError = ref('');
 const savingLimit = ref(false);
 
 const toField = (v: number | null) => (v == null ? '' : String(v));
-const toLimit = (v: string) => (v.trim() === '' ? null : Number(v.replace(/[\s,._]/g, '')));
 
 async function load() {
   error.value = '';
@@ -39,14 +38,16 @@ async function load() {
 }
 
 async function saveSettings() {
-  savingSettings.value = true;
   error.value = '';
   notice.value = '';
+  // Invalid input is rejected here; it must never be sent as "no limit"
+  const perUser = parseTokenLimit(settings.defaultUserMonthlyLimit);
+  if ('error' in perUser) return void (error.value = `Default limit per user: ${perUser.error}`);
+  const total = parseTokenLimit(settings.totalMonthlyLimit);
+  if ('error' in total) return void (error.value = `Total limit: ${total.error}`);
+  savingSettings.value = true;
   try {
-    await api.adminSaveLlmSettings({
-      defaultUserMonthlyLimit: toLimit(settings.defaultUserMonthlyLimit),
-      totalMonthlyLimit: toLimit(settings.totalMonthlyLimit),
-    });
+    await api.adminSaveLlmSettings({ defaultUserMonthlyLimit: perUser.value, totalMonthlyLimit: total.value });
     notice.value = 'Limits saved. They apply from the next AI request.';
     await load();
   } catch (e) {
@@ -66,10 +67,12 @@ function openLimit(user: UserRow) {
 async function saveLimit() {
   if (!editing.value) return;
   limitError.value = '';
-  const tokens = limitForm.mode === 'custom' ? toLimit(limitForm.tokens) : null;
-  if (limitForm.mode === 'custom' && (tokens == null || !Number.isInteger(tokens) || tokens < 0)) {
-    limitError.value = 'Enter a whole number of tokens (0 turns AI off for this user).';
-    return;
+  let tokens: number | null = null;
+  if (limitForm.mode === 'custom') {
+    const parsed = parseTokenLimit(limitForm.tokens);
+    if ('error' in parsed) return void (limitError.value = parsed.error);
+    if (parsed.value == null) return void (limitError.value = 'Enter a number of tokens (0 turns AI off for this user).');
+    tokens = parsed.value;
   }
   savingLimit.value = true;
   try {

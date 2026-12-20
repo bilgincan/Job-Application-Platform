@@ -5,7 +5,7 @@
 | **Scope** | Branch `main` as of commit `1018917`, plus the admin dashboard and AI usage limits from `feature/admin-dashboard` |
 | **Written** | 2026-12-20 (admin dashboard added the same day) |
 | **Repository** | `bilgincan/Job-Application-Platform` |
-| **Status** | Type-check clean (server and client); 144 tests in 23 files pass; 98.5 % line coverage |
+| **Status** | Type-check clean (server and client); 154 tests in 25 files pass; 98.3 % line coverage |
 
 This document describes the architecture, data model, API, feature internals, security model, testing and
 deployment of the application as it exists on `main`. Work that only exists on other branches (for example the
@@ -203,8 +203,8 @@ The repository is an npm **workspaces** monorepo with two packages, `client` and
         ├── globalSetup.ts    # one in-memory MongoDB per run
         ├── setup.ts          # test environment variables
         ├── helpers.ts        # useTestDb, api(), registerUser, jsonResponse
-        ├── unit/             # 14 files
-        └── routes/           # 9 files
+        ├── unit/             # 15 files
+        └── routes/           # 10 files
 ```
 
 Source size on `main`: about 2,600 lines of server TypeScript, 2,500 lines of client code (TypeScript, Vue and CSS) and 1,500 lines of tests.
@@ -314,7 +314,7 @@ These locks only work within a single Node process (see [§15](#15-known-limitat
 
 ## 7. Data model
 
-Ten collections. Every document except `User`, `AuditLog` and `AppSettings` carries a `user` reference, and **every
+Eleven collections. Every document except `User`, `AuditLog`, `AppSettings` and `Lock` carries a `user` reference, and **every
 query in the user-facing routes filters by `user: req.userId`**. This is the tenancy boundary. Only the admin
 routes ([§8.8](#88-admin-routesadmints)) work across users.
 
@@ -346,6 +346,7 @@ erDiagram
 | `role` | enum `user` (default), `admin` | |
 | `tokenVersion` | Number, default 0 | Copied into every session token as `ver`. Incrementing it ends all of the user's sessions (password reset, role change) |
 | `lastLoginAt` | Date or `null` | Set on each successful login |
+| `deletedAt` | Date or `null` | Set when an admin deletes the account. The account is hidden and can't sign in; the document is removed once its data is purged ([§9.9](#99-administration)) |
 | `llmLimitMode` | enum `default` (default), `custom`, `unlimited` | Which monthly AI token limit applies, see [§9.10](#910-ai-usage-and-limits) |
 | `llmMonthlyLimit` | Number or `null` | Tokens per month when the mode is `custom` (0 = AI off for this user) |
 | `createdAt`, `updatedAt` | Date | timestamps |
@@ -452,6 +453,11 @@ Indexes: `{ user: 1, createdAt: -1 }`, `{ createdAt: -1 }`. Usage is summed with
 App-wide settings, one document per `key` (unique). The `llm` document holds `defaultUserMonthlyLimit` and
 `totalMonthlyLimit` (Number, or `null` for no limit).
 
+### 7.11 `locks` (`models/Lock.ts`)
+
+Named locks for `services/locks.ts`: `key` (unique), `owner` and `lockedUntil`. Locks expire after 15 seconds,
+so a crashed process can't block others. Used as `admin-membership` around admin role changes and deletions.
+
 ---
 
 ## 8. API reference
@@ -548,7 +554,7 @@ never treated as admin, even when the impersonated user is an admin.
 | POST | `/admin/users` | `{name, email, username?, role?, password?}` | `201 {user, generatedPassword?}`. Without `password`, a random 14-character password is generated and returned once. 409 for a duplicate email or username |
 | PATCH | `/admin/users/:id` | Any of `{name, email, username, role}` (`username: ""` removes it) | `{user}`. A role change ends the user's sessions. You can't remove your own admin role |
 | POST | `/admin/users/:id/reset-password` | `{password?}` | `{ok, generatedPassword?, token?}`. Ends all of the user's sessions. For your own account a fresh `token` is returned so you stay signed in |
-| DELETE | `/admin/users/:id` | – | `204`. Deletes the account and **all** its data (profile, applications, documents and files, emails, Gmail connection with token revocation, research cache). You can't delete yourself or the last admin |
+| DELETE | `/admin/users/:id` | – | `204`. Deletes the account and **all** its data (profile, applications, documents and files, emails, Gmail connection with token revocation, research cache). Its sessions end at once; the purge finishes in the background after the user's running requests end. You can't delete yourself or the last admin |
 | POST | `/admin/users/:id/impersonate` | – | `{token, user}`: a 1-hour session as that user. Not allowed for yourself or other admins |
 | GET | `/admin/audit` | – | The last 100 activity log entries |
 | GET | `/admin/llm/settings` | – | `{defaultUserMonthlyLimit, totalMonthlyLimit}` |
@@ -781,8 +787,29 @@ applications change.
    `admin@job-applications.local`, name "Administrator" by default) and an `admin.seed` entry is written to the
    activity log.
 
-Deleting or demoting every admin isn't possible through the API. If it happens directly in the database, the
-next start creates the default admin again.
+**At least one admin, even under concurrency.** Role changes and deletions run one at a time under the
+`admin-membership` lock (a MongoDB document with a unique key, `services/locks.ts`, so this also holds across
+several server processes). Inside the lock the acting admin is checked again, because they may have lost the
+role while waiting. Two admins demoting or deleting each other at the same moment therefore can't leave the
+app without an admin: the second request is refused (403, or 401 if its admin was deleted first). If no
+admin is left anyway (direct database edits), the next start creates the default admin again.
+
+**Default-password warnings.** `usesDefaultPassword()` compares a password with the built-in `$adm23in67` and with
+the configured `ADMIN_PASSWORD`. The startup warning checks **every** admin and the dashboard checks the signed-in
+admin, whatever their username is. The dashboard warning doesn't depend on the user list, so a search doesn't
+hide it.
+
+**Deleting accounts safely (`services/userData.ts`).** A request that started before the deletion could still
+write data (a Gmail sync or AI request can take minutes). Deletion therefore runs in steps:
+1. The account is marked `deletedAt` and its token version is bumped, so it can't sign in and its sessions end.
+   It disappears from the admin lists.
+2. A first pass deletes its data and files right away.
+3. In the background, `scheduleUserPurge` waits until the user's requests that were already running have
+   finished (`requireAuth` counts them per user; at most 10 minutes). It then deletes whatever they wrote and
+   removes the user document.
+4. If the server restarts before this finishes, `purgeDeletedUsers()` completes it on the next start.
+
+The Gmail OAuth callback also refuses to store a connection for an account that no longer exists.
 
 **Sessions and invalidation (`middleware/auth.ts`).** Session tokens carry `sub` (user id) and `ver` (the
 user's `tokenVersion`). On every request, `requireAuth` loads the user and rejects the token if:
@@ -793,14 +820,17 @@ user's `tokenVersion`). On every request, `requireAuth` loads the user and rejec
 As a result, deleting a user, resetting their password or changing their role ends their sessions immediately.
 Tokens issued before this change have no `ver` and are treated as version 0, so existing users stay signed in.
 
-**Impersonation.** "Sign in as" issues a token `{sub: <user>, ver, imp: <admin id>}` that expires after 1 hour.
+**Impersonation.** "Sign in as" issues a token `{sub: <user>, ver, imp: <admin id>, impVer: <admin token version>}`
+that expires after 1 hour.
 
 - **Server:** `requireAuth` sets `req.impersonatorId` from `imp` and checks on each request that this admin still
-  exists and is still an admin. `requireAdmin` rejects any request with `imp`, so admin rights can't be used
+  exists, is still an admin, and still has the token version `impVer`. Resetting the admin's password or changing
+  their role therefore also ends every impersonation session they started. `requireAdmin` rejects any request with `imp`, so admin rights can't be used
   while acting as someone else. Admins can't be impersonated.
 - **Client:** before switching, the admin's own token is kept in `localStorage` (`admin_token`). A purple banner
   shows whose account is open and offers **Return to admin**. When the impersonation token expires, the next 401
-  automatically restores the admin session.
+  automatically restores the admin session. A 401 is only acted on if it belongs to the token that is current
+  now, so a late 401 from a request sent during an impersonation that has already ended can't sign the admin out.
 - **Data:** everything done while impersonating is saved to the impersonated user's account. Each impersonation is
   recorded in the activity log.
 
@@ -1000,8 +1030,8 @@ a flash.
 
 | Layer | Location | Approach |
 |---|---|---|
-| Unit | `server/test/unit/` (14 files) | Pure logic and integration clients. Claude, Google and GitHub are mocked (`vi.mock` of `llm/client.ts`, `vi.stubGlobal('fetch')`) |
-| API | `server/test/routes/` (9 files) | Real HTTP through Supertest against the real Express app and an in-memory MongoDB. LLM modules are mocked at the module boundary |
+| Unit | `server/test/unit/` (15 files) | Pure logic and integration clients. Claude, Google and GitHub are mocked (`vi.mock` of `llm/client.ts`, `vi.stubGlobal('fetch')`) |
+| API | `server/test/routes/` (10 files) | Real HTTP through Supertest against the real Express app and an in-memory MongoDB. LLM modules are mocked at the module boundary |
 
 **Infrastructure:**
 - `globalSetup.ts` starts one `MongoMemoryServer` per run, reusing a local `mongod` binary if one is installed.
@@ -1028,11 +1058,16 @@ Tests run fully **offline and at no cost**.
 ### 13.3 Coverage gate
 
 `server/vitest.config.ts` enforces **60 %** for lines, statements, functions and branches (`src/index.ts` is
-excluded). Results with the admin dashboard and AI limits (144 tests, 23 files):
+excluded). Results with the admin dashboard, AI limits and the review fixes (154 tests, 25 files):
 
 | Statements | Branches | Functions | Lines |
 |---|---|---|---|
-| 97.27 % | 90.98 % | 96.98 % | 98.51 % |
+| 96.98 % | 90.25 % | 97.19 % | 98.27 % |
+
+Concurrency is tested directly:
+- `test/unit/locks.test.ts` covers mutual exclusion, release on error, timeouts and expired locks;
+- `test/routes/admin.test.ts` has two admins demoting and deleting each other at the same moment;
+- `test/routes/accountDeletion.test.ts` deletes an account while one of its AI requests is still running.
 
 The admin tests (`test/routes/admin.test.ts`, `test/unit/adminSeed.test.ts`) cover login by username, role checks,
 every user-management rule, session invalidation, cascade deletion including files, impersonation limits and
@@ -1096,7 +1131,7 @@ These findings come from reading the code on `main`. None of them breaks the tes
 | # | Area | Finding | Location | Suggested fix |
 |---|---|---|---|---|
 | 1 | Gmail | `POST /gmail/disconnect` decrypts the refresh token **before** deleting the connection. If `JWT_SECRET` changed, `decrypt` throws, the request returns 500, and the connection can never be removed through the UI | `routes/gmail.ts` (disconnect) | Try to decrypt and revoke, but delete the connection regardless |
-| 2 | Scaling | Concurrency locks (`syncing`, `running`) are in-memory `Set`s; uploads are on local disk | `routes/gmail.ts`, `routes/companies.ts`, `routes/documents.ts` | For more than one instance: a lock in MongoDB (unique doc with TTL) and object storage for files |
+| 2 | Scaling | The per-user locks for Gmail sync and company research (`syncing`, `running`), and the in-flight request counts that account deletion waits for, are in memory; uploads are on local disk. (Admin membership changes already use a MongoDB lock.) | `routes/gmail.ts`, `routes/companies.ts`, `routes/documents.ts` | For more than one instance: a lock in MongoDB (unique doc with TTL) and object storage for files |
 | 3 | Data integrity | Deleting an application leaves `Document.application` and `EmailMessage.application` pointing at a missing id. (Admins can now delete accounts; that removes all of a user's data and files, see §9.9.) | `routes/applications.ts` | Clear references when an application is deleted |
 | 4 | Uploads | DOC and ODT are accepted but cannot be analyzed by AI. The UI hides the action, but users may not know why | `routes/documents.ts`, `llm/cvAnalyzer.ts` | Convert to text, or say so at upload time |
 | 5 | API | `PUT /applications/:id` is a full replace, so a client that sends a partial body silently resets fields. The UI always sends the full form | `routes/applications.ts` | Document it as full replace, or add `PATCH` with partial cleaning |
@@ -1106,7 +1141,7 @@ These findings come from reading the code on `main`. None of them breaks the tes
 | 9 | Duplication | Field definitions exist twice: server `FieldDefs` and client `FieldConfig`. Status and currency lists are duplicated too | `server/src/models/*`, `client/src/*.ts` | Share a small package, or serve the definitions from the API |
 | 10 | Docs | The README API table omits `GET /api/applications/:id`, and the README's stack line still says Claude is used "for CV analysis" only | `README.md` | Update |
 | 11 | Security | See [§12.2](#122-gaps-to-be-aware-of): default admin password, CORS, CSP/headers, rate limiting, token revocation | `app.ts` | – |
-| 13 | Admin | The "last admin" guards on delete and demote can't normally trigger, because the acting admin is always a second admin. They protect against races and direct database edits | `routes/admin.ts` | – |
+| 13 | Admin | Role changes and deletions are serialized by a MongoDB lock with a 15-second lease. A change that takes longer than that (unlikely: it's a few database writes) could overlap with the next one | `services/locks.ts` | Renew the lease while working |
 | 14 | AI limits | Limits are checked before each request (and between Gmail batches), so one request can go over the limit. Two simultaneous requests can both pass the check. Usage is counted in tokens, not money: web searches are counted separately, and different models cost differently | `llm/usage.ts` | Reserve an estimated budget before the call; add a cost estimate per model |
 | 12 | Frontend tests | No component or end-to-end tests | `client/` | Vitest + Vue Test Utils for logic-heavy components; Playwright for critical flows |
 

@@ -11,6 +11,8 @@ import GmailConnection from '../models/GmailConnection.ts';
 import Profile from '../models/Profile.ts';
 import { decrypt } from './crypto.ts';
 import { revokeToken } from './gmail.ts';
+import User from '../models/User.ts';
+import { activeRequests } from '../middleware/auth.ts';
 
 export interface DeletedCounts {
   applications: number;
@@ -45,4 +47,42 @@ export async function deleteUserData(userId: string | Types.ObjectId): Promise<D
     emails: emails.deletedCount,
     companyProfiles: companyProfiles.deletedCount,
   };
+}
+
+// ---- Account deletion -----------------------------------------------------------
+//
+// Deleting runs in two passes. The route marks the user deleted (requireAuth then rejects their sessions, so no
+// new requests start), runs a first pass right away and schedules purgeUser. That waits until the user's
+// requests that were already running have finished (a Gmail sync or AI request can take minutes), deletes
+// whatever they wrote in the meantime, and removes the user document. Users still marked deleted after a
+// restart are purged on startup.
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const pending = new Set<Promise<void>>();
+
+async function purgeUser(userId: string, maxWaitMs: number): Promise<void> {
+  const deadline = Date.now() + maxWaitMs;
+  while (activeRequests(userId) > 0 && Date.now() < deadline) await sleep(100);
+  if (activeRequests(userId) > 0) console.error(`Purging user ${userId} while ${activeRequests(userId)} request(s) are still running`);
+  await deleteUserData(userId);
+  await User.deleteOne({ _id: userId, deletedAt: { $ne: null } });
+}
+
+/** Finishes deleting a user in the background (after their running requests end, at most `maxWaitMs`). */
+export function scheduleUserPurge(userId: string, maxWaitMs = 10 * 60 * 1000): Promise<void> {
+  const job = purgeUser(userId, maxWaitMs)
+    .catch((err) => console.error(`Purging user ${userId} failed:`, err instanceof Error ? err.message : err))
+    .finally(() => pending.delete(job));
+  pending.add(job);
+  return job;
+}
+
+/** Waits for background purges (tests and shutdown). */
+export const settlePurges = () => Promise.allSettled([...pending]);
+
+/** On startup: finish deletions that a restart interrupted. */
+export async function purgeDeletedUsers(): Promise<number> {
+  const users = await User.find({ deletedAt: { $ne: null } }, '_id');
+  for (const u of users) await purgeUser(u.id, 0);
+  return users.length;
 }

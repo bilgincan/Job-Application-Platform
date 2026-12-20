@@ -15,6 +15,7 @@ import Profile from '../models/Profile.ts';
 import User from '../models/User.ts';
 import Application from '../models/Application.ts';
 import { respondLlmError } from '../llm/client.ts';
+import { llmBudget } from '../llm/usage.ts';
 import { SECTION_NAMES, MONTH_RE, cleanEntry, type AnyEntry, type SectionName } from '../models/sections.ts';
 
 const router = Router();
@@ -69,7 +70,7 @@ const EMPTY_PROFILE: ProfileInput & { githubUsername: string } = { headline: '',
 
 // Generate a tailored CV or cover letter (PDF) from the job description and the
 // user's "About me" data, and save it like an uploaded document.
-router.post('/generate', h(async (req, res) => {
+router.post('/generate', llmBudget('document_generation'), h(async (req, res) => {
   const type = req.body?.type;
   if (!isDocumentType(type)) return res.status(400).json({ error: `type must be one of: ${DOCUMENT_TYPES.join(', ')}` });
   const jobDescription = String(req.body?.jobDescription ?? '').trim().slice(0, 20000);
@@ -177,7 +178,7 @@ function repairAiEntry(raw: object): Record<string, unknown> {
 
 // Ask the LLM to read a stored CV and propose profile data. Nothing is saved;
 // the client shows the result for review and then calls POST /api/profile/import.
-router.post('/:id/analyze', h(async (req, res) => {
+router.post('/:id/analyze', llmBudget('cv_analysis'), h(async (req, res) => {
   const doc = await findOwned(req);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
   const { profile, model, usage } = await analyzeCv(path.join(userDir(req.userId), doc.storedName), doc.mimeType);

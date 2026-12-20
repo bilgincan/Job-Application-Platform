@@ -1,5 +1,6 @@
-import { auth, clearSession } from './auth.ts';
+import { auth, clearSession, stopImpersonation } from './auth.ts';
 import type {
+  AdminStatus, AdminUser, AuditEntry, Impersonator, UserInput, AdminLlmUsage, LlmLimitMode, LlmSettings, MyLlmUsage,
   Application, ApplicationStatus, CompanyOverview, CompanyProfile, CvAnalysis, EmailEvent, GenerateRequest, GithubUser,
   GmailStatus, ImportResult, LlmStatus, Profile, ProfileImport, RepoProposal, Saved, SectionEntries, SectionKey, Session,
   StoredDocument, SyncResult, TokenUsage, User,
@@ -7,9 +8,15 @@ import type {
 
 async function send(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
-  if (auth.token) headers.set('Authorization', `Bearer ${auth.token}`);
+  const sentToken = auth.token;
+  if (sentToken) headers.set('Authorization', `Bearer ${sentToken}`);
   const res = await fetch(`/api${path}`, { ...options, headers });
-  if (res.status === 401 && auth.token) clearSession(); // token expired or invalid
+  // Token expired or invalid. Only react if it is still the current token: a late 401 from a request sent
+  // with an earlier token (e.g. during an impersonation that has since ended) must not end the new session.
+  if (res.status === 401 && sentToken && sentToken === auth.token) {
+    if (auth.impersonator && stopImpersonation()) location.reload(); // ended impersonation → admin's session
+    else clearSession();
+  }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
   return res;
 }
@@ -23,15 +30,34 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 const json = <T>(method: string, path: string, body: unknown) => request<T>(path, { method, body: JSON.stringify(body) });
 
+/** Tells the usage indicator to refresh after a request that may have used AI. */
+const usedAi = <T>(p: Promise<T>): Promise<T> => p.finally(() => window.dispatchEvent(new Event('llm-usage-changed')));
+
 export const api = {
   health: () => request<{ status: string; db: 'connected' | 'disconnected'; time: string }>('/health'),
 
   register: (name: string, email: string, password: string) => json<Session>('POST', '/auth/register', { name, email, password }),
-  login: (email: string, password: string) => json<Session>('POST', '/auth/login', { email, password }),
-  me: () => request<{ user: User }>('/auth/me'),
+  login: (login: string, password: string) => json<Session>('POST', '/auth/login', { login, password }),
+  me: () => request<{ user: User; impersonator: Impersonator | null }>('/auth/me'),
+
+  adminStatus: () => request<AdminStatus>('/admin/status'),
+  adminUsers: (q = '') => request<AdminUser[]>(`/admin/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  adminAudit: () => request<AuditEntry[]>('/admin/audit'),
+  adminCreateUser: (data: UserInput) => json<{ user: User; generatedPassword?: string }>('POST', '/admin/users', data),
+  adminUpdateUser: (id: string, data: UserInput) => json<{ user: User }>('PATCH', `/admin/users/${id}`, data),
+  adminResetPassword: (id: string, password = '') =>
+    json<{ ok: boolean; generatedPassword?: string; token?: string }>('POST', `/admin/users/${id}/reset-password`, { password }),
+  adminDeleteUser: (id: string) => request<null>(`/admin/users/${id}`, { method: 'DELETE' }),
+  adminLlmSettings: () => request<LlmSettings>('/admin/llm/settings'),
+  adminSaveLlmSettings: (data: LlmSettings) => json<LlmSettings>('PUT', '/admin/llm/settings', data),
+  adminLlmUsage: (month?: string) => request<AdminLlmUsage>(`/admin/llm/usage${month ? `?month=${month}` : ''}`),
+  adminSetLlmLimit: (id: string, mode: LlmLimitMode, tokens?: number | null) =>
+    json<{ limitMode: LlmLimitMode; customLimit: number | null }>('PUT', `/admin/users/${id}/llm-limit`, { mode, tokens }),
+  adminImpersonate: (id: string) => json<Session>('POST', `/admin/users/${id}/impersonate`, {}),
 
   llmStatus: () => request<LlmStatus>('/llm/status'),
-  analyzeDocument: (id: string) => json<CvAnalysis>('POST', `/documents/${id}/analyze`, {}),
+  analyzeDocument: (id: string) => usedAi(json<CvAnalysis>('POST', `/documents/${id}/analyze`, {})),
+  myLlmUsage: () => request<MyLlmUsage>('/llm/usage'),
   importProfile: (data: ProfileImport) => json<ImportResult>('POST', '/profile/import', data),
 
   githubPreview: (github: string) => json<{ user: GithubUser; repos: RepoProposal[] }>('POST', '/profile/github/preview', { github }),
@@ -53,16 +79,16 @@ export const api = {
   gmailStatus: () => request<GmailStatus>('/gmail/status'),
   gmailConnectUrl: () => request<{ url: string }>('/gmail/connect'),
   gmailDisconnect: (deleteData: boolean) => json<{ ok: boolean }>('POST', '/gmail/disconnect', { deleteData }),
-  gmailSync: () => json<SyncResult>('POST', '/gmail/sync', {}),
+  gmailSync: () => usedAi(json<SyncResult>('POST', '/gmail/sync', {})),
   emailEvents: (status: EmailEvent['status'] = 'pending') => request<EmailEvent[]>(`/gmail/events?status=${status}`),
   applyEmailEvent: (id: string) => json<{ ok: boolean; action: string; application: Application | null }>('POST', `/gmail/events/${id}/apply`, {}),
   dismissEmailEvent: (id: string) => json<{ ok: boolean }>('POST', `/gmail/events/${id}/dismiss`, {}),
 
   getCompany: (name: string) => request<CompanyOverview>(`/companies?name=${encodeURIComponent(name)}`),
-  researchCompany: (name: string, applicationId?: string) =>
-    json<{ profile: CompanyProfile; usage: TokenUsage; searches: number }>('POST', '/companies/research', { name, applicationId }),
+  researchCompany: (name: string, applicationId?: string) => usedAi(
+    json<{ profile: CompanyProfile; usage: TokenUsage; searches: number }>('POST', '/companies/research', { name, applicationId })),
 
-  generateDocument: (data: GenerateRequest) => json<StoredDocument>('POST', '/documents/generate', data),
+  generateDocument: (data: GenerateRequest) => usedAi(json<StoredDocument>('POST', '/documents/generate', data)),
 
   listDocuments: () => request<StoredDocument[]>('/documents'),
   uploadDocument: (file: File, type: string, label: string): Promise<StoredDocument> => {

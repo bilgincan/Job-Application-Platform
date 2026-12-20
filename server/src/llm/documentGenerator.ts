@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { getClient, LlmError, type TokenUsage } from './client.ts';
 import { config } from '../config.ts';
+import { recordUsage } from './usage.ts';
 import type { DocumentType } from '../models/Document.ts';
 import type { EducationEntry, ExperienceEntry, ProjectEntry } from '../models/sections.ts';
 
@@ -139,6 +140,7 @@ export async function generateDocumentContent<T extends DocumentType>(
       ].join('\n\n'),
     }],
   });
+  await recordUsage(response);
 
   if (response.stop_reason === 'refusal') throw new LlmError('The AI declined to write this document.', 422);
   if (response.stop_reason === 'max_tokens') throw new LlmError('The document came out too long. Please try again.', 422);

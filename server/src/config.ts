@@ -39,5 +39,15 @@ export const config = {
   gmailMaxPerSync: Number(process.env.GMAIL_MAX_PER_SYNC) || 200,
   // Where the browser is sent after connecting Gmail (the Vue app)
   clientUrl: process.env.CLIENT_URL || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5173'),
+  // Default administrator, created on startup when no admin exists (see services/adminSeed.ts).
+  // Override in server/.env, and change the password after the first login.
+  admin: {
+    username: (process.env.ADMIN_USERNAME || 'admin').toLowerCase(),
+    password: process.env.ADMIN_PASSWORD || '$adm23in67',
+    email: (process.env.ADMIN_EMAIL || 'admin@job-applications.local').toLowerCase(),
+    name: process.env.ADMIN_NAME || 'Administrator',
+  },
+  // Lifetime of a session started by an admin impersonating a user
+  impersonationExpiresIn: '1h' as const,
   uploadDir: path.resolve(serverRoot, process.env.UPLOAD_DIR || 'uploads'),
 };

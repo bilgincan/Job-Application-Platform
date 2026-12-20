@@ -43,8 +43,8 @@ async function submit() {
         <input v-model="name" autocomplete="name" required />
       </label>
       <label>
-        Email
-        <input v-model="email" type="email" autocomplete="email" required />
+        {{ isRegister ? 'Email' : 'Email or username' }}
+        <input v-model="email" :type="isRegister ? 'email' : 'text'" :autocomplete="isRegister ? 'email' : 'username'" required />
       </label>
       <label>
         Password

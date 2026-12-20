@@ -2,15 +2,28 @@
 
 | | |
 |---|---|
-| **Scope** | Branch `main`, commit `1018917` ("Merge pull request #5 from bilgincan/feature/docker") |
-| **Written** | 2026-12-20 |
+| **Scope** | Branch `main` as of commit `1018917`, plus the admin dashboard and AI usage limits from `feature/admin-dashboard` |
+| **Written** | 2026-12-20 (admin dashboard added the same day) |
 | **Repository** | `bilgincan/Job-Application-Platform` |
-| **Status on `main`** | Type-check clean (server and client); 115 tests in 19 files pass; 98.4 % line coverage |
+| **Status** | Type-check clean (server and client); 154 tests in 25 files pass; 98.3 % line coverage |
 
 This document describes the architecture, data model, API, feature internals, security model, testing and
 deployment of the application as it exists on `main`. Work that only exists on other branches (for example the
 *Job Search* section on `feature/job-search`) is out of scope. The [README](../README.md) is the user-facing
 guide; this document is for developers who need to understand, operate or extend the code.
+
+> **Default administrator account**
+>
+> | | |
+> |---|---|
+> | Username | `admin` |
+> | Password | `$adm23in67` |
+> | Email (for login by email) | `admin@job-applications.local` |
+>
+> The account is created automatically on server start when the database has no admin (see
+> [§9.9](#99-administration)). **Change this password right after the first login.** The admin dashboard shows a
+> warning until you do, and the server logs one on every start. The credentials can be changed before the first
+> start with `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_EMAIL` and `ADMIN_NAME` (see [§5](#5-configuration)).
 
 ---
 
@@ -54,6 +67,8 @@ Optional integrations build on these two areas:
 | Company research | Web research summary for a company, with sources | Anthropic API key with web search enabled |
 | Company overview | All of the user's applications to one company | – |
 | Document generation | Tailored CV / cover letter PDF from a job description and the profile | Anthropic API key |
+| Admin dashboard | User management (add, edit, delete, reset password, impersonate) and an activity log | Admin role |
+| AI usage limits | Token usage per user and feature; monthly limits (default per user, total for the app, per-user override) | Admin role to configure |
 
 A core design rule runs through all AI features: **the AI proposes, the user decides.** Nothing the model
 produces is written to the user's profile or applications without an explicit user action. The one exception
@@ -188,8 +203,8 @@ The repository is an npm **workspaces** monorepo with two packages, `client` and
         ├── globalSetup.ts    # one in-memory MongoDB per run
         ├── setup.ts          # test environment variables
         ├── helpers.ts        # useTestDb, api(), registerUser, jsonResponse
-        ├── unit/             # 12 files
-        └── routes/           # 7 files
+        ├── unit/             # 15 files
+        └── routes/           # 10 files
 ```
 
 Source size on `main`: about 2,600 lines of server TypeScript, 2,500 lines of client code (TypeScript, Vue and CSS) and 1,500 lines of tests.
@@ -209,6 +224,10 @@ All server configuration is read once, at import time, in `server/src/config.ts`
 | `JWT_SECRET` | – (required) | Signs JWTs and Gmail OAuth `state`, and derives the token-encryption key |
 | `JWT_EXPIRES_IN` | `7d` | Session token lifetime |
 | `UPLOAD_DIR` | `uploads` (relative to `server/`) | Root directory for stored files |
+| `ADMIN_USERNAME` | `admin` | Username of the default admin created on first start |
+| `ADMIN_PASSWORD` | `$adm23in67` | Initial password of the default admin. In `.env` files put it in single quotes; in Compose files write `$$` for `$` |
+| `ADMIN_EMAIL` | `admin@job-applications.local` | Email of the default admin |
+| `ADMIN_NAME` | `Administrator` | Display name of the default admin |
 | `ANTHROPIC_API_KEY` | empty → AI disabled | Claude API key |
 | `LLM_MODEL` | `claude-opus-5-5` | Model for all AI calls |
 | `LLM_EFFORT` | `medium` | Reasoning effort for CV analysis, document generation and research |
@@ -295,8 +314,9 @@ These locks only work within a single Node process (see [§15](#15-known-limitat
 
 ## 7. Data model
 
-Seven collections. Every document except `User` carries a `user` reference, and **every query filters by
-`user: req.userId`**. This is the tenancy boundary.
+Eleven collections. Every document except `User`, `AuditLog`, `AppSettings` and `Lock` carries a `user` reference, and **every
+query in the user-facing routes filters by `user: req.userId`**. This is the tenancy boundary. Only the admin
+routes ([§8.8](#88-admin-routesadmints)) work across users.
 
 ```mermaid
 erDiagram
@@ -311,6 +331,8 @@ erDiagram
   PROFILE ||--|{ EXPERIENCE : embeds
   PROFILE ||--|{ EDUCATION : embeds
   PROFILE ||--|{ PROJECT : embeds
+  USER |o--o{ AUDIT_LOG : "acts / is target"
+  USER ||--o{ LLM_USAGE : "AI calls"
 ```
 
 ### 7.1 `users` (`models/User.ts`)
@@ -319,10 +341,18 @@ erDiagram
 |---|---|---|
 | `name` | String, required, ≤ 100 | |
 | `email` | String, required, **unique**, lowercased | |
+| `username` | String, optional, **unique (sparse)**, lowercased | 3–30 characters `[a-z0-9._-]`; lets the user log in without the email (the default admin is `admin`) |
 | `password` | String, required, ≥ 8, `select: false` | bcrypt hash (cost 12), hashed in a `pre('save')` hook |
+| `role` | enum `user` (default), `admin` | |
+| `tokenVersion` | Number, default 0 | Copied into every session token as `ver`. Incrementing it ends all of the user's sessions (password reset, role change) |
+| `lastLoginAt` | Date or `null` | Set on each successful login |
+| `deletedAt` | Date or `null` | Set when an admin deletes the account. The account is hidden and can't sign in; the document is removed once its data is purged ([§9.9](#99-administration)) |
+| `llmLimitMode` | enum `default` (default), `custom`, `unlimited` | Which monthly AI token limit applies, see [§9.10](#910-ai-usage-and-limits) |
+| `llmMonthlyLimit` | Number or `null` | Tokens per month when the mode is `custom` (0 = AI off for this user) |
 | `createdAt`, `updatedAt` | Date | timestamps |
 
-`toPublic()` returns `{ id, name, email, createdAt }`. The password hash is never returned.
+`toPublic()` returns `{ id, name, email, username, role, createdAt }`. The password hash is never returned.
+Registration always creates a `user`; a `role` in the request body is ignored.
 
 ### 7.2 `profiles` (`models/Profile.ts`)
 
@@ -396,6 +426,38 @@ Research cache. Fields: `key` (normalized company name), `name`, `info` (Mixed, 
 `sources[] {url, title}`, `model` and `researchedAt`. Unique index `{ user, key }`, so there is one cached profile
 per company spelling family.
 
+
+### 7.8 `auditlogs` (`models/AuditLog.ts`)
+
+One document per administrative action:
+- `actor`: the admin's id, or `null` for the system; `actorName`;
+- `action`: `user.create`, `user.update`, `user.delete`, `user.reset_password`, `user.impersonate` or `admin.seed`;
+- `target`: the user's id; `targetName`: "Name <email>", copied so entries stay readable after the user is deleted;
+- `details` and `createdAt`.
+
+Passwords are never logged. Index: `{ createdAt: -1 }`. Since the AI limits were added, the actions also include
+`user.llm_limit` and `llm.settings`.
+
+### 7.9 `llmusages` (`models/LlmUsage.ts`)
+
+One document per Claude API call:
+- `user`: who is charged; `impersonator`: the admin, if the call happened during impersonation;
+- `feature`: `cv_analysis`, `document_generation`, `email_classification` or `company_research`;
+- `model`, `inputTokens` (including cache reads and writes), `outputTokens`, `totalTokens` (input + output),
+  `webSearches` and `createdAt`.
+
+Indexes: `{ user: 1, createdAt: -1 }`, `{ createdAt: -1 }`. Usage is summed with aggregation per calendar month.
+
+### 7.10 `appsettings` (`models/AppSettings.ts`)
+
+App-wide settings, one document per `key` (unique). The `llm` document holds `defaultUserMonthlyLimit` and
+`totalMonthlyLimit` (Number, or `null` for no limit).
+
+### 7.11 `locks` (`models/Lock.ts`)
+
+Named locks for `services/locks.ts`: `key` (unique), `owner` and `lockedUntil`. Locks expire after 15 seconds,
+so a crashed process can't block others. Used as `admin-membership` around admin role changes and deletions.
+
 ---
 
 ## 8. API reference
@@ -410,14 +472,15 @@ not revealed.
 |---|---|---|---|
 | GET | `/health` | public | `{status:"ok", db:"connected"\|"disconnected", time}` |
 | GET | `/llm/status` | public | `{configured:boolean, model}` |
+| GET | `/llm/usage` | ✓ | The signed-in user's AI usage this month: `{month, resetsAt, used, limit, remaining, blocked, blockedBy, byFeature}` |
 
 ### 8.2 Auth (`routes/auth.ts`)
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
 | POST | `/auth/register` | `{name, email, password}` | `201 {token, user}` | 400 validation (name, email format, password < 8); 409 email exists |
-| POST | `/auth/login` | `{email, password}` | `200 {token, user}` | 400 missing; 401 `Invalid email or password` (same message for unknown email) |
-| GET | `/auth/me` | – | `{user}` | 401 |
+| POST | `/auth/login` | `{login, password}`; `login` is an email or a username (`email` is still accepted for older clients) | `200 {token, user}` | 400 missing; 401 `Invalid login or password` (same message for an unknown account) |
+| GET | `/auth/me` | – | `{user, impersonator}`; `impersonator` is `{id, name}` of the admin during impersonation, else `null` | 401 |
 
 ### 8.3 Profile (`routes/profile.ts`)
 
@@ -479,7 +542,27 @@ not rejected; `replace` only overwrites the sections included in the body.
 | POST | `/gmail/events/:id/apply` | ✓ | Applies the suggestion: `{ok, action, application}`; 409 if already handled |
 | POST | `/gmail/events/:id/dismiss` | ✓ | `{ok}` |
 
-> The README's API table on `main` lists every endpoint above except `GET /api/applications/:id`.
+### 8.8 Admin (`routes/admin.ts`)
+
+All routes need an admin session (`requireAuth` + `requireAdmin`). Non-admins get 403. An impersonation session is
+never treated as admin, even when the impersonated user is an admin.
+
+| Method | Path | Body | Response / rules |
+|---|---|---|---|
+| GET | `/admin/status` | – | `{usingDefaultPassword, users, admins}` |
+| GET | `/admin/users?q=` | – | Up to 500 users, newest first, each with `lastLoginAt`, `applications`, `documents`, `gmailConnected`, `isSelf`. `q` searches name, email and username (case-insensitive, regex-escaped) |
+| POST | `/admin/users` | `{name, email, username?, role?, password?}` | `201 {user, generatedPassword?}`. Without `password`, a random 14-character password is generated and returned once. 409 for a duplicate email or username |
+| PATCH | `/admin/users/:id` | Any of `{name, email, username, role}` (`username: ""` removes it) | `{user}`. A role change ends the user's sessions. You can't remove your own admin role |
+| POST | `/admin/users/:id/reset-password` | `{password?}` | `{ok, generatedPassword?, token?}`. Ends all of the user's sessions. For your own account a fresh `token` is returned so you stay signed in |
+| DELETE | `/admin/users/:id` | – | `204`. Deletes the account and **all** its data (profile, applications, documents and files, emails, Gmail connection with token revocation, research cache). Its sessions end at once; the purge finishes in the background after the user's running requests end. You can't delete yourself or the last admin |
+| POST | `/admin/users/:id/impersonate` | – | `{token, user}`: a 1-hour session as that user. Not allowed for yourself or other admins |
+| GET | `/admin/audit` | – | The last 100 activity log entries |
+| GET | `/admin/llm/settings` | – | `{defaultUserMonthlyLimit, totalMonthlyLimit}` |
+| PUT | `/admin/llm/settings` | `{defaultUserMonthlyLimit, totalMonthlyLimit}` (whole numbers ≥ 0; `null` or `""` = no limit) | The saved settings |
+| GET | `/admin/llm/usage?month=YYYY-MM` | – | Usage for a month (default: current): `total`, `byFeature[]`, `users[]` (tokens, input/output, requests, web searches, effective `limit`, `limitSource`, `limitMode`, `customLimit`), `settings`, `resetsAt` |
+| PUT | `/admin/users/:id/llm-limit` | `{mode: "default"\|"custom"\|"unlimited", tokens?}` | `{limitMode, customLimit}`. `tokens` is required for `custom` |
+
+> The README's API table lists every endpoint in §8.1–8.7 except `GET /api/applications/:id`.
 
 ---
 
@@ -689,6 +772,120 @@ applications change.
 - "Apply all" in the client processes the emails oldest first, so a later rejection wins over an earlier
   interview invitation.
 
+### 9.9 Administration
+
+**Roles.** A user is either `user` or `admin`. Admins see a fourth tab, **Admin**, and can use the admin API
+(§8.8). Admins also use the rest of the app normally, with their own profile and applications.
+
+**Default admin (`services/adminSeed.ts`).** `index.ts` calls `ensureDefaultAdmin()` after connecting to MongoDB:
+
+1. If an admin already exists, nothing is created. If the account `ADMIN_USERNAME` still has the built-in
+   password `$adm23in67`, a warning is logged.
+2. If the configured username or email already belongs to another account, nothing is created and an error is
+   logged. An existing account is never taken over.
+3. Otherwise the admin is created (username `admin`, password `$adm23in67`, email
+   `admin@job-applications.local`, name "Administrator" by default) and an `admin.seed` entry is written to the
+   activity log.
+
+**At least one admin, even under concurrency.** Role changes and deletions run one at a time under the
+`admin-membership` lock (a MongoDB document with a unique key, `services/locks.ts`, so this also holds across
+several server processes). Inside the lock the acting admin is checked again, because they may have lost the
+role while waiting. Two admins demoting or deleting each other at the same moment therefore can't leave the
+app without an admin: the second request is refused (403, or 401 if its admin was deleted first). If no
+admin is left anyway (direct database edits), the next start creates the default admin again.
+
+**Default-password warnings.** `usesDefaultPassword()` compares a password with the built-in `$adm23in67` and with
+the configured `ADMIN_PASSWORD`. The startup warning checks **every** admin and the dashboard checks the signed-in
+admin, whatever their username is. The dashboard warning doesn't depend on the user list, so a search doesn't
+hide it.
+
+**Deleting accounts safely (`services/userData.ts`).** A request that started before the deletion could still
+write data (a Gmail sync or AI request can take minutes). Deletion therefore runs in steps:
+1. The account is marked `deletedAt` and its token version is bumped, so it can't sign in and its sessions end.
+   It disappears from the admin lists.
+2. A first pass deletes its data and files right away.
+3. In the background, `scheduleUserPurge` waits until the user's requests that were already running have
+   finished (`requireAuth` counts them per user; at most 10 minutes). It then deletes whatever they wrote and
+   removes the user document.
+4. If the server restarts before this finishes, `purgeDeletedUsers()` completes it on the next start.
+
+The Gmail OAuth callback also refuses to store a connection for an account that no longer exists.
+
+**Sessions and invalidation (`middleware/auth.ts`).** Session tokens carry `sub` (user id) and `ver` (the
+user's `tokenVersion`). On every request, `requireAuth` loads the user and rejects the token if:
+- the user no longer exists;
+- `ver` no longer matches the user's `tokenVersion`;
+- the token carries `purpose`, which marks a Gmail OAuth `state`; such tokens are never accepted as sessions.
+
+As a result, deleting a user, resetting their password or changing their role ends their sessions immediately.
+Tokens issued before this change have no `ver` and are treated as version 0, so existing users stay signed in.
+
+**Impersonation.** "Sign in as" issues a token `{sub: <user>, ver, imp: <admin id>, impVer: <admin token version>}`
+that expires after 1 hour.
+
+- **Server:** `requireAuth` sets `req.impersonatorId` from `imp` and checks on each request that this admin still
+  exists, is still an admin, and still has the token version `impVer`. Resetting the admin's password or changing
+  their role therefore also ends every impersonation session they started. `requireAdmin` rejects any request with `imp`, so admin rights can't be used
+  while acting as someone else. Admins can't be impersonated.
+- **Client:** before switching, the admin's own token is kept in `localStorage` (`admin_token`). A purple banner
+  shows whose account is open and offers **Return to admin**. When the impersonation token expires, the next 401
+  automatically restores the admin session. A 401 is only acted on if it belongs to the token that is current
+  now, so a late 401 from a request sent during an impersonation that has already ended can't sign the admin out.
+- **Data:** everything done while impersonating is saved to the impersonated user's account. Each impersonation is
+  recorded in the activity log.
+
+**Passwords.** Generated passwords are 14 characters from a set without look-alike characters, made with
+`crypto.randomBytes`. They are returned once in the API response and never stored in plain text or logged.
+
+### 9.10 AI usage and limits
+
+**Tracking (`llm/usage.ts`).** Every route that uses Claude runs behind the `llmBudget(feature)` middleware:
+
+| Route | Feature |
+|---|---|
+| `POST /documents/:id/analyze` | `cv_analysis` |
+| `POST /documents/generate` | `document_generation` |
+| `POST /gmail/sync` | `email_classification` |
+| `POST /companies/research` | `company_research` |
+
+The middleware runs the rest of the request in an `AsyncLocalStorage` context `{userId, impersonatorId, feature}`.
+Each LLM module calls `recordUsage(response)` right after every API call; this is 5 call sites, including both
+steps of company research and each email batch. That writes one `llmusages` document charged to the context's
+user. Usage is recorded even when the model refuses or the output can't be read, because tokens were still
+used. A failure to record is logged and never breaks the feature.
+
+**Limits.** Limits count tokens (input + output) per **calendar month in UTC**, and reset on the 1st.
+
+| Limit | Set in | Applies to |
+|---|---|---|
+| Default limit per user | Admin → AI usage → Monthly limits | Every user whose mode is `default` |
+| Per-user limit | Admin → AI usage → Set limit | `custom` (own number of tokens; 0 = AI off) or `unlimited` (only the total applies) |
+| Total limit | Admin → AI usage → Monthly limits | All users together; when reached, AI pauses for everyone |
+
+An empty field means no limit. Admins are subject to the same rules, so set yourself to `unlimited` if needed.
+
+**Enforcement.**
+- Before an AI request, `assertBudget` compares this month's usage with the effective user limit and the total
+  limit. When either is reached it answers `429 {error, code: "llm_limit"}` with a message saying when the limit
+  resets. Claude is not called, so refused requests cost nothing.
+- **Gmail sync** also checks between email batches and stops early (`limitReached: true` in the response).
+  Unprocessed emails stay pending for a later sync, because the sync window only moves forward when everything
+  was classified.
+- **Soft limits:** the check happens before a request, so a single request can go somewhat over the limit (for
+  example, company research with several searches). The next request is refused.
+- **Impersonation:** usage while an admin is signed in as a user counts towards that user and records the admin
+  in `impersonator`.
+
+**UI.**
+- Every signed-in user sees an "AI: 12k of 100k tokens" indicator in the top bar. It is amber from 80 %, red when
+  blocked, and has a per-feature breakdown on hover. It refreshes after every AI request.
+- Admins get the **AI usage** tab:
+  - the monthly limits form;
+  - totals for a chosen month (tokens, requests, web searches, input/output);
+  - a usage bar against the total limit;
+  - usage per feature;
+  - a per-user table with each user's effective limit, a usage bar and **Set limit**.
+
 ---
 
 ## 10. AI (Claude) integration
@@ -708,7 +905,8 @@ applications change.
   - `refusal` → 422, except in email classification, where that batch is skipped and retried on the next sync;
   - `max_tokens` → 422;
   - a missing `parsed_output` → 502.
-- **Token usage:** usage is returned to the client as `{inputTokens, outputTokens}`.
+- **Token usage:** every response is charged to the requesting user with `recordUsage(response)`, see
+  [§9.10](#910-ai-usage-and-limits). Feature responses also return usage to the client as `{inputTokens, outputTokens}`.
 
 ### 10.2 Call inventory
 
@@ -739,9 +937,11 @@ CVs, emails, job descriptions and web pages are all untrusted input. The mitigat
 
 ### 11.1 Structure and state
 
-- **No router library.** `App.vue` keeps the top-level section (`applications` or `about`) in `location.hash`
-  (`#/applications`, `#/about`), so reload and back/forward work.
-- **No store library.** Shared state is minimal: `auth.ts` exports a `reactive({token, user, ready})`. Everything
+- **No router library.** `App.vue` keeps the top-level section (`applications`, `about` or `admin`) in
+  `location.hash` (`#/applications`, `#/about`, `#/admin`), so reload and back/forward work. The Admin tab is only
+  shown to admins, and never during impersonation.
+- **No store library.** Shared state is minimal: `auth.ts` exports a `reactive({token, user, impersonator, ready})`
+  and the functions `setSession`, `clearSession`, `startImpersonation` and `stopImpersonation`. Everything
   else is local component state, reloaded from the API when needed.
 - **Startup:** `App.vue` calls `/health` for the API badge and restores the session with `/auth/me`. An invalid
   token is cleared.
@@ -765,6 +965,9 @@ CVs, emails, job descriptions and web pages are all untrusted input. The mitigat
 | `CvImportDialog.vue` | Runs the CV analysis, shows the proposal with checkboxes, append/replace mode, imports |
 | `GithubImportDialog.vue` | Fetches repos, review list (forks hidden by default), imports the selection |
 | `ThemeSwitch.vue` | Light / Dark / Auto segmented control |
+| `AdminView.vue` | Admin tab with sub-tabs **Users** (default-password warning, user table with search and counts, add / edit / reset password / sign in as / delete dialogs, one-time display of generated passwords), **AI usage** and **Activity log** |
+| `AdminLlmUsage.vue` | Admin → AI usage: monthly limits form, month picker, totals and per-feature usage, per-user usage with limits and the "Set limit" dialog |
+| `LlmUsageBadge.vue` | Top-bar indicator of the signed-in user's AI usage this month (also shown while impersonating) |
 
 ### 11.3 Theming
 
@@ -777,7 +980,8 @@ a flash.
 
 | `localStorage` key | Content |
 |---|---|
-| `auth_token` | JWT |
+| `auth_token` | JWT of the current session (the impersonated user's during impersonation) |
+| `admin_token` | The admin's own JWT while impersonating; removed on return or logout |
 | `theme` | `light` or `dark` (absent = follow the system) |
 | `profile_tab` | Last open About me tab |
 
@@ -790,7 +994,9 @@ a flash.
 | Area | Control |
 |---|---|
 | Passwords | bcrypt, cost 12; minimum 8 characters; hash excluded from queries by default (`select: false`) |
-| Sessions | HS256 JWT with `sub` = user id and a 7-day expiry; verified on every protected request |
+| Sessions | HS256 JWT with `sub` = user id, `ver` = token version and a 7-day expiry; signature **and** account (exists, same token version) checked on every protected request |
+| Authorization | `role` checked from the database on each request, not from the token; admin routes behind `requireAdmin`; impersonation sessions can't use admin routes; you can't remove your own admin role, delete yourself or the last admin |
+| Admin accountability | Every admin action, including each impersonation, is written to the activity log with actor, target and time |
 | Tenancy | Every query filters by `user: req.userId`; foreign or invalid ids return 404 |
 | Login enumeration | Same 401 message for unknown email and wrong password |
 | Mass assignment | `cleanFields` whitelists fields; `user` is set from the token, never from the body |
@@ -806,11 +1012,13 @@ a flash.
 
 | Gap | Impact | Suggested remedy |
 |---|---|---|
+| **Default admin credentials are public.** They are in this document and the source code. If the repository is public, anyone can look them up | Full control over every account on any server where the default password was never changed | Change the password right after the first login (the dashboard and the startup log warn until you do), or set `ADMIN_PASSWORD` before the first start |
 | `cors()` with default options allows any origin | Low while auth is a Bearer token rather than cookies, but unnecessary | Restrict to the app origin, or drop it when using one origin |
 | JWT in `localStorage` | Readable by any script that runs in the page through XSS. Vue escapes output, but there is no CSP | Add a Content Security Policy (e.g. via `helmet`), or move to HttpOnly cookies with CSRF protection |
-| No rate limiting | Brute-force on `/auth/login`; cost abuse of the AI endpoints | `express-rate-limit` on auth and AI routes |
+| No rate limiting | Brute-force on `/auth/login` (including the well-known `admin` username). AI cost is capped by the monthly token limits once an admin sets them, but there is no per-minute limit | `express-rate-limit` on auth routes, and a per-minute limit on AI routes |
 | No security headers | No CSP, HSTS, `X-Content-Type-Options` and so on | `helmet` |
-| Stateless JWT, no revocation | A leaked token stays valid until it expires; there is no "log out everywhere" | Shorter expiry plus a refresh token, or a token version on `User` |
+| Limited token revocation | A password reset, role change or account deletion ends all sessions (token version), but a single leaked token can't be revoked on its own, and users can't sign out other devices themselves | Shorter expiry plus refresh tokens, or a self-service "log out everywhere" that bumps `tokenVersion` |
+| No self-service password change | Regular users can't change their own password; only an admin can reset it | Add `POST /auth/password` with the current password |
 | MIME type is client-declared | Uploads aren't checked by content (magic bytes) | Sniff the first bytes, or serve with `X-Content-Type-Options: nosniff` (files are only visible to their owner) |
 | `JWT_SECRET` has two jobs | Rotating it logs everyone out **and** makes stored Gmail tokens undecryptable | Separate `TOKEN_ENCRYPTION_KEY` |
 
@@ -822,8 +1030,8 @@ a flash.
 
 | Layer | Location | Approach |
 |---|---|---|
-| Unit | `server/test/unit/` (12 files) | Pure logic and integration clients. Claude, Google and GitHub are mocked (`vi.mock` of `llm/client.ts`, `vi.stubGlobal('fetch')`) |
-| API | `server/test/routes/` (7 files) | Real HTTP through Supertest against the real Express app and an in-memory MongoDB. LLM modules are mocked at the module boundary |
+| Unit | `server/test/unit/` (15 files) | Pure logic and integration clients. Claude, Google and GitHub are mocked (`vi.mock` of `llm/client.ts`, `vi.stubGlobal('fetch')`) |
+| API | `server/test/routes/` (10 files) | Real HTTP through Supertest against the real Express app and an in-memory MongoDB. LLM modules are mocked at the module boundary |
 
 **Infrastructure:**
 - `globalSetup.ts` starts one `MongoMemoryServer` per run, reusing a local `mongod` binary if one is installed.
@@ -850,11 +1058,22 @@ Tests run fully **offline and at no cost**.
 ### 13.3 Coverage gate
 
 `server/vitest.config.ts` enforces **60 %** for lines, statements, functions and branches (`src/index.ts` is
-excluded). Results on `main`:
+excluded). Results with the admin dashboard, AI limits and the review fixes (154 tests, 25 files):
 
 | Statements | Branches | Functions | Lines |
 |---|---|---|---|
-| 97.23 % | 90.01 % | 96.56 % | 98.37 % |
+| 96.98 % | 90.25 % | 97.19 % | 98.27 % |
+
+Concurrency is tested directly:
+- `test/unit/locks.test.ts` covers mutual exclusion, release on error, timeouts and expired locks;
+- `test/routes/admin.test.ts` has two admins demoting and deleting each other at the same moment;
+- `test/routes/accountDeletion.test.ts` deletes an account while one of its AI requests is still running.
+
+The admin tests (`test/routes/admin.test.ts`, `test/unit/adminSeed.test.ts`) cover login by username, role checks,
+every user-management rule, session invalidation, cascade deletion including files, impersonation limits and
+the activity log. `test/unit/usage.test.ts` and `test/routes/llmLimits.test.ts` cover usage recording (including
+through a real request and during impersonation), month boundaries, effective limits, per-user and total
+enforcement, the admin reports and settings, and the early stop of Gmail sync.
 
 The client has no automated tests; it is type-checked with `vue-tsc`.
 
@@ -912,8 +1131,8 @@ These findings come from reading the code on `main`. None of them breaks the tes
 | # | Area | Finding | Location | Suggested fix |
 |---|---|---|---|---|
 | 1 | Gmail | `POST /gmail/disconnect` decrypts the refresh token **before** deleting the connection. If `JWT_SECRET` changed, `decrypt` throws, the request returns 500, and the connection can never be removed through the UI | `routes/gmail.ts` (disconnect) | Try to decrypt and revoke, but delete the connection regardless |
-| 2 | Scaling | Concurrency locks (`syncing`, `running`) are in-memory `Set`s; uploads are on local disk | `routes/gmail.ts`, `routes/companies.ts`, `routes/documents.ts` | For more than one instance: a lock in MongoDB (unique doc with TTL) and object storage for files |
-| 3 | Data integrity | Deleting an application leaves `Document.application` and `EmailMessage.application` pointing at a missing id. There is no account deletion, and deleting a user leaves files and documents behind | `routes/applications.ts` | Clear references on delete; add account deletion with cascade |
+| 2 | Scaling | The per-user locks for Gmail sync and company research (`syncing`, `running`), and the in-flight request counts that account deletion waits for, are in memory; uploads are on local disk. (Admin membership changes already use a MongoDB lock.) | `routes/gmail.ts`, `routes/companies.ts`, `routes/documents.ts` | For more than one instance: a lock in MongoDB (unique doc with TTL) and object storage for files |
+| 3 | Data integrity | Deleting an application leaves `Document.application` and `EmailMessage.application` pointing at a missing id. (Admins can now delete accounts; that removes all of a user's data and files, see §9.9.) | `routes/applications.ts` | Clear references when an application is deleted |
 | 4 | Uploads | DOC and ODT are accepted but cannot be analyzed by AI. The UI hides the action, but users may not know why | `routes/documents.ts`, `llm/cvAnalyzer.ts` | Convert to text, or say so at upload time |
 | 5 | API | `PUT /applications/:id` is a full replace, so a client that sends a partial body silently resets fields. The UI always sends the full form | `routes/applications.ts` | Document it as full replace, or add `PATCH` with partial cleaning |
 | 6 | API | No pagination on `/applications`, `/documents` or `/companies` (the latter filters all applications in memory) | routes | Fine at personal scale; add `limit`/`cursor` if needed |
@@ -921,7 +1140,9 @@ These findings come from reading the code on `main`. None of them breaks the tes
 | 8 | Client robustness | Some actions have no `try/catch`, so a failed request ends as an unhandled promise rejection with no message: dismissing an email, saving the profile header, renaming or deleting a document, deleting an application | `EmailUpdates.vue`, `ProfileView.vue`, `DocumentsSection.vue`, `ApplicationsView.vue` | Catch and show `errorMessage(e)` |
 | 9 | Duplication | Field definitions exist twice: server `FieldDefs` and client `FieldConfig`. Status and currency lists are duplicated too | `server/src/models/*`, `client/src/*.ts` | Share a small package, or serve the definitions from the API |
 | 10 | Docs | The README API table omits `GET /api/applications/:id`, and the README's stack line still says Claude is used "for CV analysis" only | `README.md` | Update |
-| 11 | Security | See [§12.2](#122-gaps-to-be-aware-of): CORS, CSP/headers, rate limiting, token revocation | `app.ts` | – |
+| 11 | Security | See [§12.2](#122-gaps-to-be-aware-of): default admin password, CORS, CSP/headers, rate limiting, token revocation | `app.ts` | – |
+| 13 | Admin | Role changes and deletions are serialized by a MongoDB lock with a 15-second lease. A change that takes longer than that (unlikely: it's a few database writes) could overlap with the next one | `services/locks.ts` | Renew the lease while working |
+| 14 | AI limits | Limits are checked before each request (and between Gmail batches), so one request can go over the limit. Two simultaneous requests can both pass the check. Usage is counted in tokens, not money: web searches are counted separately, and different models cost differently | `llm/usage.ts` | Reserve an estimated budget before the call; add a cost estimate per model |
 | 12 | Frontend tests | No component or end-to-end tests | `client/` | Vitest + Vue Test Utils for logic-heavy components; Playwright for critical flows |
 
 ---

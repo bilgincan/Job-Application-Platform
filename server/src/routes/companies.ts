@@ -6,6 +6,7 @@ import { normalizeCompany, sameCompany } from '../services/companyNames.ts';
 import { researchCompany } from '../llm/companyResearch.ts';
 import { llmConfigured, respondLlmError } from '../llm/client.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { llmBudget } from '../llm/usage.ts';
 import { asyncHandler, type AsyncHandler } from '../middleware/asyncHandler.ts';
 
 const router = Router();
@@ -44,7 +45,7 @@ router.get('/', h(async (req, res) => {
 const running = new Set<string>(); // userId:key, so double clicks don't start two research runs
 
 // Research the company on the web with Claude and cache the result.
-router.post('/research', h(async (req, res) => {
+router.post('/research', llmBudget('company_research'), h(async (req, res) => {
   const name = readName(req.body?.name);
   if (!name) return res.status(400).json({ error: 'name is required' });
   const key = normalizeCompany(name);

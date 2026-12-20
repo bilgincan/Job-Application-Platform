@@ -1,10 +1,20 @@
 // Shapes of the data the API returns (see server/src/routes). Dates arrive as ISO strings.
 
+export type Role = 'user' | 'admin';
+
 export interface User {
   id: string;
   name: string;
   email: string;
+  username: string;
+  role: Role;
   createdAt: string;
+}
+
+/** Set while an admin is signed in as another user. */
+export interface Impersonator {
+  id: string;
+  name: string;
 }
 
 export interface Session {
@@ -174,6 +184,7 @@ export interface GmailStatus {
 }
 
 export interface SyncResult {
+  limitReached?: boolean;
   scanned: number;
   relevant: number;
   discarded: number;
@@ -236,4 +247,80 @@ export interface CompanyOverview {
   byStatus: Partial<Record<ApplicationStatus, number>>;
   profile: CompanyProfile | null;
   aiConfigured: boolean;
+}
+
+// ---- Admin ------------------------------------------------------------------
+
+export interface AdminUser extends User {
+  lastLoginAt: string | null;
+  applications: number;
+  documents: number;
+  gmailConnected: boolean;
+  isSelf: boolean;
+}
+
+export interface AdminStatus {
+  usingDefaultPassword: boolean;
+  users: number;
+  admins: number;
+}
+
+export interface AuditEntry {
+  id: string;
+  actorName: string;
+  action: 'user.create' | 'user.update' | 'user.delete' | 'user.reset_password' | 'user.impersonate' | 'admin.seed' | 'user.llm_limit' | 'llm.settings';
+  targetName: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface UserInput {
+  name?: string;
+  email?: string;
+  username?: string;
+  role?: Role;
+  password?: string;
+}
+
+// ---- AI usage and limits --------------------------------------------------------
+
+export type LlmFeature = 'cv_analysis' | 'document_generation' | 'email_classification' | 'company_research';
+export type LlmLimitMode = 'default' | 'custom' | 'unlimited';
+
+/** The signed-in user's usage this month (GET /api/llm/usage). */
+export interface MyLlmUsage {
+  month: string;
+  resetsAt: string;
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+  blocked: boolean;
+  blockedBy: 'user' | 'total' | null;
+  byFeature: Partial<Record<LlmFeature, number>>;
+}
+
+export interface LlmSettings {
+  defaultUserMonthlyLimit: number | null;
+  totalMonthlyLimit: number | null;
+}
+
+export interface UsageTotals {
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  webSearches: number;
+  calls: number;
+}
+
+export interface AdminLlmUsage {
+  month: string;
+  isCurrentMonth: boolean;
+  resetsAt: string;
+  settings: LlmSettings;
+  total: UsageTotals;
+  byFeature: (UsageTotals & { feature: LlmFeature })[];
+  users: (UsageTotals & {
+    id: string; name: string; email: string; username: string; role: Role;
+    limit: number | null; limitSource: 'custom' | 'unlimited' | 'default'; limitMode: LlmLimitMode; customLimit: number | null;
+  })[];
 }

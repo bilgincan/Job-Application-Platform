@@ -1,22 +1,28 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { api } from './api.ts';
-import { auth, clearSession } from './auth.ts';
+import { auth, clearSession, stopImpersonation } from './auth.ts';
 import AuthForm from './components/AuthForm.vue';
 import ProfileView from './components/ProfileView.vue';
 import ApplicationsView from './components/ApplicationsView.vue';
+import AdminView from './components/AdminView.vue';
+import LlmUsageBadge from './components/LlmUsageBadge.vue';
 import ThemeSwitch from './components/ThemeSwitch.vue';
 
-type Section = 'applications' | 'about';
+type Section = 'applications' | 'about' | 'admin';
 
 // Top-level sections, kept in the URL hash so reload and back/forward work
-const SECTIONS: { key: Section; label: string }[] = [
+const ALL_SECTIONS: { key: Section; label: string; admin?: boolean }[] = [
   { key: 'applications', label: 'My Applications' },
   { key: 'about', label: 'About me' },
+  { key: 'admin', label: 'Admin', admin: true },
 ];
+// The Admin section is only shown to admins, and never while impersonating someone
+const isAdmin = computed(() => auth.user?.role === 'admin' && !auth.impersonator);
+const SECTIONS = computed(() => ALL_SECTIONS.filter((s) => !s.admin || isAdmin.value));
 const fromHash = (): Section => {
-  const key = location.hash.replace(/^#\/?/, '');
-  return SECTIONS.find((s) => s.key === key)?.key ?? 'applications';
+  const key = location.hash.replace(/^#\/?/, '').split('?')[0];
+  return ALL_SECTIONS.find((s) => s.key === key)?.key ?? 'applications';
 };
 const section = ref<Section>(fromHash());
 const onHash = () => (section.value = fromHash());
@@ -33,16 +39,31 @@ onMounted(async () => {
     status.value = 'offline';
   }
 
-  // Restore the session from a saved token
-  if (auth.token) {
-    try {
-      auth.user = (await api.me()).user;
-    } catch {
-      clearSession();
-    }
-  }
+  await restoreSession();
   auth.ready = true;
 });
+
+// Restore the session from a saved token
+async function restoreSession() {
+  if (!auth.token) return;
+  try {
+    const me = await api.me();
+    auth.user = me.user;
+    auth.impersonator = me.impersonator;
+  } catch {
+    // An expired impersonation falls back to the admin's own session; otherwise sign out
+    if (stopImpersonation()) await restoreSession();
+  }
+}
+
+async function endImpersonation() {
+  auth.ready = false;
+  if (stopImpersonation()) {
+    await restoreSession();
+    location.hash = '#/admin';
+  }
+  auth.ready = true;
+}
 </script>
 
 <template>
@@ -57,9 +78,22 @@ onMounted(async () => {
 
     <template v-if="auth.ready">
       <template v-if="auth.user">
-        <div class="userbar">
-          <span>Signed in as <strong>{{ auth.user.name }}</strong> ({{ auth.user.email }})</span>
-          <button class="link inline" @click="clearSession">Log out</button>
+        <div v-if="auth.impersonator" class="impersonation-bar" role="status">
+          <span>👤 You are viewing the app as <strong>{{ auth.user.name }}</strong> ({{ auth.user.email }}). Changes you make are saved to their account.</span>
+          <span class="userbar-right">
+            <LlmUsageBadge :key="auth.user.id" />
+            <button class="secondary" @click="endImpersonation">Return to admin ({{ auth.impersonator.name }})</button>
+          </span>
+        </div>
+        <div v-else class="userbar">
+          <span>
+            Signed in as <strong>{{ auth.user.name }}</strong> ({{ auth.user.email }})
+            <span v-if="auth.user.role === 'admin'" class="pill admin-pill">Admin</span>
+          </span>
+          <span class="userbar-right">
+            <LlmUsageBadge :key="auth.user.id" />
+            <button class="link inline" @click="clearSession">Log out</button>
+          </span>
         </div>
         <nav class="main-nav" aria-label="Sections">
           <a
@@ -70,8 +104,9 @@ onMounted(async () => {
             :aria-current="section === s.key ? 'page' : undefined"
           >{{ s.label }}</a>
         </nav>
-        <ApplicationsView v-if="section === 'applications'" />
-        <ProfileView v-else />
+        <AdminView v-if="section === 'admin' && isAdmin" />
+        <ProfileView v-else-if="section === 'about'" />
+        <ApplicationsView v-else />
       </template>
       <AuthForm v-else />
     </template>

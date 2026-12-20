@@ -4,6 +4,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { getClient, LlmError, type TokenUsage } from './client.ts';
 import { config } from '../config.ts';
+import { budgetExceeded, recordUsage } from './usage.ts';
 import type { ParsedEmail } from '../services/gmail.ts';
 
 export const EMAIL_CATEGORIES = [
@@ -70,6 +71,7 @@ async function classifyBatch(client: Anthropic, emails: ParsedEmail[]): Promise<
     system: SYSTEM_PROMPT,
     messages: [{ role: 'user', content: `Classify these ${emails.length} emails.\n\n${emails.map(formatEmail).join('\n\n')}` }],
   });
+  await recordUsage(response);
   if (response.stop_reason === 'refusal') return { results: [], usage: response.usage }; // retried on next sync
   if (!response.parsed_output) throw new LlmError('The AI response for some emails could not be read.', 502);
   return { results: response.parsed_output.results, usage: response.usage };
@@ -79,7 +81,7 @@ async function classifyBatch(client: Anthropic, emails: ParsedEmail[]): Promise<
  * Classifies parsed emails. Returns a Map id -> result. Emails the model did not
  * return a result for are left out (they are retried on the next sync).
  */
-export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map<string, EmailClassification>; usage: TokenUsage }> {
+export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map<string, EmailClassification>; usage: TokenUsage; limitReached: boolean }> {
   const client = getClient();
   if (!client) throw new LlmError('AI is not configured. Set ANTHROPIC_API_KEY in server/.env to analyze emails.', 503);
 
@@ -90,8 +92,16 @@ export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map
   const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
   const known = new Set(emails.map((e) => e.id));
   let next = 0;
+  let limitReached = false;
   async function worker() {
-    while (next < batches.length) {
+    while (next < batches.length && !limitReached) {
+      // Stop when the monthly AI limit is reached; the remaining emails are picked up by a later sync
+      if (next > 0 && (await budgetExceeded())) {
+        limitReached = true;
+        break;
+      }
+      // Other workers may have taken the remaining batches while this one waited for the budget check
+      if (next >= batches.length || limitReached) break;
       const batch = batches[next++];
       const { results, usage: u } = await classifyBatch(client!, batch);
       usage.inputTokens += u.input_tokens;
@@ -100,5 +110,5 @@ export async function classifyEmails(emails: ParsedEmail[]): Promise<{ byId: Map
     }
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, batches.length) }, worker));
-  return { byId, usage };
+  return { byId, usage, limitReached };
 }

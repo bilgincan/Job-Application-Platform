@@ -17,10 +17,12 @@ export function getClient(): Anthropic | null {
 /** Thrown for problems the user can fix (missing key, unsupported file…). */
 export class LlmError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -61,6 +63,6 @@ export function toLlmError(err: unknown): LlmError | null {
 export function respondLlmError(err: unknown, res: Response): boolean {
   const llmErr = toLlmError(err);
   if (!llmErr) return false;
-  res.status(llmErr.status).json({ error: llmErr.message });
+  res.status(llmErr.status).json({ error: llmErr.message, ...(llmErr.code ? { code: llmErr.code } : {}) });
   return true;
 }

@@ -11,6 +11,8 @@ import documentsRouter from './routes/documents.ts';
 import applicationsRouter from './routes/applications.ts';
 import gmailRouter from './routes/gmail.ts';
 import companiesRouter from './routes/companies.ts';
+import adminRouter from './routes/admin.ts';
+import llmRouter from './routes/llm.ts';
 
 export const app = express();
 
@@ -36,6 +38,8 @@ app.use('/api/documents', documentsRouter);
 app.use('/api/applications', applicationsRouter);
 app.use('/api/gmail', gmailRouter);
 app.use('/api/companies', companiesRouter);
+app.use('/api/admin', adminRouter);
+app.use('/api/llm', llmRouter);
 
 // In production, serve the built Vue app
 if (process.env.NODE_ENV === 'production') {

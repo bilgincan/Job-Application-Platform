@@ -1,10 +1,20 @@
 // Shapes of the data the API returns (see server/src/routes). Dates arrive as ISO strings.
 
+export type Role = 'user' | 'admin';
+
 export interface User {
   id: string;
   name: string;
   email: string;
+  username: string;
+  role: Role;
   createdAt: string;
+}
+
+/** Set while an admin is signed in as another user. */
+export interface Impersonator {
+  id: string;
+  name: string;
 }
 
 export interface Session {
@@ -236,4 +246,37 @@ export interface CompanyOverview {
   byStatus: Partial<Record<ApplicationStatus, number>>;
   profile: CompanyProfile | null;
   aiConfigured: boolean;
+}
+
+// ---- Admin ------------------------------------------------------------------
+
+export interface AdminUser extends User {
+  lastLoginAt: string | null;
+  applications: number;
+  documents: number;
+  gmailConnected: boolean;
+  isSelf: boolean;
+}
+
+export interface AdminStatus {
+  usingDefaultPassword: boolean;
+  users: number;
+  admins: number;
+}
+
+export interface AuditEntry {
+  id: string;
+  actorName: string;
+  action: 'user.create' | 'user.update' | 'user.delete' | 'user.reset_password' | 'user.impersonate' | 'admin.seed';
+  targetName: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface UserInput {
+  name?: string;
+  email?: string;
+  username?: string;
+  role?: Role;
+  password?: string;
 }

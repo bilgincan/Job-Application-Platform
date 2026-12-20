@@ -1,5 +1,6 @@
-import { auth, clearSession } from './auth.ts';
+import { auth, clearSession, stopImpersonation } from './auth.ts';
 import type {
+  AdminStatus, AdminUser, AuditEntry, Impersonator, UserInput,
   Application, ApplicationStatus, CompanyOverview, CompanyProfile, CvAnalysis, EmailEvent, GenerateRequest, GithubUser,
   GmailStatus, ImportResult, LlmStatus, Profile, ProfileImport, RepoProposal, Saved, SectionEntries, SectionKey, Session,
   StoredDocument, SyncResult, TokenUsage, User,
@@ -9,7 +10,11 @@ async function send(path: string, options: RequestInit = {}): Promise<Response> 
   const headers = new Headers(options.headers);
   if (auth.token) headers.set('Authorization', `Bearer ${auth.token}`);
   const res = await fetch(`/api${path}`, { ...options, headers });
-  if (res.status === 401 && auth.token) clearSession(); // token expired or invalid
+  if (res.status === 401 && auth.token) {
+    // Token expired or invalid. An ended impersonation goes back to the admin's session.
+    if (auth.impersonator && stopImpersonation()) location.reload();
+    else clearSession();
+  }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
   return res;
 }
@@ -27,8 +32,18 @@ export const api = {
   health: () => request<{ status: string; db: 'connected' | 'disconnected'; time: string }>('/health'),
 
   register: (name: string, email: string, password: string) => json<Session>('POST', '/auth/register', { name, email, password }),
-  login: (email: string, password: string) => json<Session>('POST', '/auth/login', { email, password }),
-  me: () => request<{ user: User }>('/auth/me'),
+  login: (login: string, password: string) => json<Session>('POST', '/auth/login', { login, password }),
+  me: () => request<{ user: User; impersonator: Impersonator | null }>('/auth/me'),
+
+  adminStatus: () => request<AdminStatus>('/admin/status'),
+  adminUsers: (q = '') => request<AdminUser[]>(`/admin/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  adminAudit: () => request<AuditEntry[]>('/admin/audit'),
+  adminCreateUser: (data: UserInput) => json<{ user: User; generatedPassword?: string }>('POST', '/admin/users', data),
+  adminUpdateUser: (id: string, data: UserInput) => json<{ user: User }>('PATCH', `/admin/users/${id}`, data),
+  adminResetPassword: (id: string, password = '') =>
+    json<{ ok: boolean; generatedPassword?: string; token?: string }>('POST', `/admin/users/${id}/reset-password`, { password }),
+  adminDeleteUser: (id: string) => request<null>(`/admin/users/${id}`, { method: 'DELETE' }),
+  adminImpersonate: (id: string) => json<Session>('POST', `/admin/users/${id}/impersonate`, {}),
 
   llmStatus: () => request<LlmStatus>('/llm/status'),
   analyzeDocument: (id: string) => json<CvAnalysis>('POST', `/documents/${id}/analyze`, {}),

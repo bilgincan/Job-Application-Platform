@@ -1,9 +1,10 @@
 # Job Applications
 
-Track your job applications and keep your profile in one place. The app has two sections:
+Track your job applications and keep your profile in one place. The app has two main sections, plus one for administrators:
 
 - **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there. From a job description, the app can generate a tailored CV and cover letter as PDFs.
 - **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
+- **Admin** (admins only): user management (add, edit, delete, reset password, sign in as a user) and an activity log.
 
 Stack: **TypeScript** throughout, **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
 
@@ -314,6 +315,29 @@ npm run test:watch -w server   # re-run on file changes
 - **Coverage:** the minimum is 60% for lines, statements, functions and branches, enforced in
   [server/vitest.config.ts](server/vitest.config.ts). The HTML report is written to `server/coverage/`.
 
+## Admin dashboard
+
+Admins get a fourth tab, **Admin**, for user management:
+
+- **Add** users, with a password you choose or a generated one (shown once).
+- **Edit** name, email, optional username and role (user / admin).
+- **Reset a password.** The user is signed out of all sessions.
+- **Delete** a user, together with all of their data and uploaded files.
+- **Sign in as** a user to see the app as they do. A banner shows whose account you're in, with **Return to
+  admin**. These sessions last 1 hour and can't use admin functions.
+- **Activity log** of every admin action, including each impersonation.
+
+**Default admin.** When the database has no admin, the server creates one on startup:
+
+| Username | Password |
+|---|---|
+| `admin` | `$adm23in67` |
+
+Log in with the username (or the email `admin@job-applications.local`) and **change the password right away**.
+The dashboard warns you until you do. To use other initial credentials, set `ADMIN_USERNAME`, `ADMIN_PASSWORD`,
+`ADMIN_EMAIL` and `ADMIN_NAME` in `server/.env` before the first start. Details are in the
+[technical documentation](docs/TECHNICAL_DOCUMENTATION.md#99-administration).
+
 ## Docker
 
 The whole stack (the app plus MongoDB) starts with one command. You only need Docker:
@@ -348,7 +372,7 @@ npm start          # Express serves the API and the built client on :3000
 | ------ | ------------------ | ---- | ----------- |
 | GET    | /api/health        |      | Health + DB status |
 | POST   | /api/auth/register |      | `{name, email, password}` → `{token, user}` |
-| POST   | /api/auth/login    |      | `{email, password}` → `{token, user}` |
+| POST   | /api/auth/login    |      | `{login, password}` (email or username) → `{token, user}` |
 | GET    | /api/auth/me       | ✓    | Current user |
 | GET    | /api/profile       | ✓    | Your profile (created on first access) |
 | PUT    | /api/profile       | ✓    | Update `{headline, summary}` |
@@ -370,7 +394,16 @@ npm start          # Express serves the API and the built client on :3000
 | POST   | /api/gmail/events/:id/dismiss | ✓ | Dismiss the email |
 | POST   | /api/profile/github/preview | ✓ | `{github}` (link or username) → public repos as proposed projects (not saved) |
 | POST   | /api/profile/import | ✓   | Save profile data in bulk `{mode: "append"|"replace", headline?, summary?, experiences?, education?, projects?}` |
+| GET    | /api/admin/status | admin | Whether the default admin password is still in use; user and admin counts |
+| GET    | /api/admin/users?q= | admin | Users with activity counts |
+| POST   | /api/admin/users | admin | Add a user `{name, email, username?, role?, password?}` |
+| PATCH  | /api/admin/users/:id | admin | Edit `{name?, email?, username?, role?}` |
+| POST   | /api/admin/users/:id/reset-password | admin | `{password?}` (generated if empty); signs the user out |
+| DELETE | /api/admin/users/:id | admin | Delete a user and all their data |
+| POST   | /api/admin/users/:id/impersonate | admin | 1-hour session as that user |
+| GET    | /api/admin/audit | admin | Last 100 admin actions |
 | GET    | /api/applications  | ✓    | List your applications |
+| GET    | /api/applications/:id | ✓ | One application |
 | POST   | /api/applications  | ✓    | Create an application |
 | PUT    | /api/applications/:id | ✓ | Replace an application |
 | PATCH  | /api/applications/:id/status | ✓ | Change only `{status}` |

@@ -305,3 +305,30 @@ button.link.inline.small { font-size: 0.85rem; margin-top: 4px; }
 .theme-switch button:hover { color: var(--text); }
 .theme-switch button[aria-pressed="true"] { background: var(--nav-active); color: var(--text); box-shadow: 0 1px 2px var(--shadow); }
 @media (max-width: 560px) { header { flex-wrap: wrap; } .theme-switch button span { display: none; } }
+
+/* Admin */
+.admin .section-head h2 { margin: 0; }
+.admin .section-head .meta { margin: 4px 0 0; }
+.admin-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.admin-search { width: min(360px, 100%); }
+.compact-toolbar { margin-top: 0; margin-bottom: 4px; }
+.table-scroll { overflow-x: auto; }
+.users-table td, .users-table th { white-space: normal; }
+.users-table .num { text-align: right; }
+.nowrap { white-space: nowrap; }
+.row-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; white-space: nowrap; }
+.user-email { word-break: break-all; }
+.row-actions button { font-size: 0.85rem; }
+.row-actions button.danger { color: var(--danger); }
+.warning-box { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--amber-bg); color: var(--amber-fg); font-size: 0.9rem; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.generated-password p { margin: 0 0 8px; }
+.password-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.password-row code { font-size: 1rem; padding: 6px 10px; background: var(--gray-bg); border-radius: 8px; user-select: all; letter-spacing: 0.04em; }
+.audit-title { margin: 0 0 4px; font-size: 1rem; }
+.audit-table td { font-size: 0.85rem; }
+.admin-modal { width: min(520px, 100%); }
+.admin-modal .optional { color: var(--muted); font-weight: 400; }
+.admin-pill { background: var(--purple-bg); color: var(--purple-fg); }
+.impersonation-bar { margin-top: 8px; padding: 10px 14px; border-radius: 10px; background: var(--purple-bg); color: var(--purple-fg); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; font-size: 0.9rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.stack label.check-inline { flex-direction: row; align-items: center; gap: 8px; }

@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 
 export const ROLES = ['user', 'admin'] as const;
 export type Role = (typeof ROLES)[number];
+export const LLM_LIMIT_MODES = ['default', 'custom', 'unlimited'] as const;
+export type LlmLimitMode = (typeof LLM_LIMIT_MODES)[number];
 export const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,29}$/; // 3-30 chars, lowercase
 
 interface UserFields {
@@ -14,6 +16,9 @@ interface UserFields {
   /** Bumped to sign out all sessions (password reset, role change). Tokens carry it as `ver`. */
   tokenVersion: number;
   lastLoginAt?: Date | null;
+  /** "default" = the app-wide default limit, "custom" = llmMonthlyLimit, "unlimited" = no per-user limit */
+  llmLimitMode: LlmLimitMode;
+  llmMonthlyLimit?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -45,6 +50,8 @@ const userSchema = new mongoose.Schema<UserFields, UserModel, UserMethods>(
     role: { type: String, enum: ROLES, default: 'user' },
     tokenVersion: { type: Number, default: 0 },
     lastLoginAt: { type: Date, default: null },
+    llmLimitMode: { type: String, enum: LLM_LIMIT_MODES, default: 'default' },
+    llmMonthlyLimit: { type: Number, default: null },
   },
   { timestamps: true }
 );

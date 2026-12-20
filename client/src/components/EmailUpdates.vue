@@ -55,7 +55,8 @@ async function sync() {
   try {
     const r = await api.gmailSync();
     const parts = [`Checked ${r.scanned} new email${r.scanned === 1 ? '' : 's'}`, `${r.relevant} about applications`, `${r.discarded} not relevant (ignored)`];
-    if (r.remaining) parts.push(`${r.remaining} more left — click again to continue`);
+    if (r.limitReached) parts.push('stopped early because your monthly AI limit was reached');
+    else if (r.remaining) parts.push(`${r.remaining} more left — click again to continue`);
     message.value = { type: 'ok', text: parts.join(' · ') + '.' };
   } catch (e) {
     message.value = { type: 'error', text: errorMessage(e) };

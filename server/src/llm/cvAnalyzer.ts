@@ -5,6 +5,7 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { BetaContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { getClient, LlmError, type TokenUsage } from './client.ts';
 import { config } from '../config.ts';
+import { recordUsage } from './usage.ts';
 
 // Shape Claude must return. Field names match the profile sections
 // (server/src/models/sections.ts) so the result can be imported directly.
@@ -114,6 +115,7 @@ export async function analyzeCv(filePath: string, mimeType: string): Promise<CvA
       },
     ],
   });
+  await recordUsage(response);
 
   if (response.stop_reason === 'refusal') {
     throw new LlmError('The AI declined to analyze this document.', 422);

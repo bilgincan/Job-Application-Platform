@@ -332,3 +332,26 @@ button.link.inline.small { font-size: 0.85rem; margin-top: 4px; }
 .impersonation-bar { margin-top: 8px; padding: 10px 14px; border-radius: 10px; background: var(--purple-bg); color: var(--purple-fg); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; font-size: 0.9rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .stack label.check-inline { flex-direction: row; align-items: center; gap: 8px; }
+
+/* AI usage */
+.userbar-right { display: inline-flex; align-items: center; gap: 12px; }
+.llm-badge { font-size: 0.78rem; padding: 3px 10px; border-radius: 999px; background: var(--ai-bg); color: var(--ai-text); white-space: nowrap; cursor: default; }
+.llm-badge.warn { background: var(--amber-bg); color: var(--amber-fg); }
+.llm-badge.bad { background: var(--red-bg); color: var(--red-fg); }
+.admin-tabs { margin-top: 16px; }
+.card-title { margin: 0 0 4px; font-size: 1rem; }
+.limit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 12px; }
+.limit-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 0.9rem; font-weight: 500; }
+.limit-grid small { color: var(--muted); font-weight: 400; font-size: 0.8rem; }
+.usage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 12px 0; }
+.usage-stats > div { display: flex; flex-direction: column; padding: 10px 12px; background: var(--gray-bg); border-radius: 10px; }
+.usage-stats .stat { font-size: 1.25rem; font-weight: 700; }
+.meter-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.meter { flex: 1; min-width: 60px; height: 8px; background: var(--gray-bg); border-radius: 999px; overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.meter.high span { background: var(--amber-fg); }
+.meter.over span { background: var(--red-fg); }
+.usage-col { min-width: 110px; }
+.usage-col .meter { display: inline-block; width: 70px; vertical-align: middle; margin-right: 6px; }
+.feature-table .num, .llm-admin .num { text-align: right; }
+.section-head.compact select { width: auto; }

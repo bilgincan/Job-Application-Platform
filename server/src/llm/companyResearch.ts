@@ -3,6 +3,7 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { BetaContentBlock, BetaMessage, BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { getClient, LlmError, type TokenUsage } from './client.ts';
 import { config } from '../config.ts';
+import { recordUsage } from './usage.ts';
 
 // Step 1: Claude researches with the server-side web search tool and writes notes.
 // Step 2: a second call (no tools) turns the notes into fixed fields with structured output.
@@ -106,6 +107,7 @@ export async function researchCompany(context: CompanyContext): Promise<CompanyR
       tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 8 }],
       messages,
     });
+    await recordUsage(response);
     content.push(...response.content);
     responses.push(response);
     if (response.stop_reason !== 'pause_turn') break;
@@ -133,6 +135,7 @@ export async function researchCompany(context: CompanyContext): Promise<CompanyR
     system: STRUCTURE_PROMPT,
     messages: [{ role: 'user', content: `${contextLines(context)}\n\n<research_notes>\n${notes}\n</research_notes>` }],
   });
+  await recordUsage(structured);
   if (!structured.parsed_output) throw new LlmError('The research result could not be read. Please try again.', 502);
 
   const info = structured.parsed_output;

@@ -6,6 +6,7 @@ import AuthForm from './components/AuthForm.vue';
 import ProfileView from './components/ProfileView.vue';
 import ApplicationsView from './components/ApplicationsView.vue';
 import AdminView from './components/AdminView.vue';
+import LlmUsageBadge from './components/LlmUsageBadge.vue';
 import ThemeSwitch from './components/ThemeSwitch.vue';
 
 type Section = 'applications' | 'about' | 'admin';
@@ -79,14 +80,20 @@ async function endImpersonation() {
       <template v-if="auth.user">
         <div v-if="auth.impersonator" class="impersonation-bar" role="status">
           <span>👤 You are viewing the app as <strong>{{ auth.user.name }}</strong> ({{ auth.user.email }}). Changes you make are saved to their account.</span>
-          <button class="secondary" @click="endImpersonation">Return to admin ({{ auth.impersonator.name }})</button>
+          <span class="userbar-right">
+            <LlmUsageBadge :key="auth.user.id" />
+            <button class="secondary" @click="endImpersonation">Return to admin ({{ auth.impersonator.name }})</button>
+          </span>
         </div>
         <div v-else class="userbar">
           <span>
             Signed in as <strong>{{ auth.user.name }}</strong> ({{ auth.user.email }})
             <span v-if="auth.user.role === 'admin'" class="pill admin-pill">Admin</span>
           </span>
-          <button class="link inline" @click="clearSession">Log out</button>
+          <span class="userbar-right">
+            <LlmUsageBadge :key="auth.user.id" />
+            <button class="link inline" @click="clearSession">Log out</button>
+          </span>
         </div>
         <nav class="main-nav" aria-label="Sections">
           <a

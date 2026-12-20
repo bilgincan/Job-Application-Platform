@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-export const AUDIT_ACTIONS = ['user.create', 'user.update', 'user.delete', 'user.reset_password', 'user.impersonate', 'admin.seed'] as const;
+export const AUDIT_ACTIONS = ['user.create', 'user.update', 'user.delete', 'user.reset_password', 'user.impersonate', 'admin.seed', 'user.llm_limit', 'llm.settings'] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 // Record of administrative actions. Names are copied in so entries stay readable after a user is deleted.

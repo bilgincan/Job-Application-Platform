@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Scope** | Branch `main` as of commit `1018917`, plus the admin dashboard from `feature/admin-dashboard` |
+| **Scope** | Branch `main` as of commit `1018917`, plus the admin dashboard and AI usage limits from `feature/admin-dashboard` |
 | **Written** | 2026-12-20 (admin dashboard added the same day) |
 | **Repository** | `bilgincan/Job-Application-Platform` |
-| **Status** | Type-check clean (server and client); 131 tests in 21 files pass; 98.4 % line coverage |
+| **Status** | Type-check clean (server and client); 144 tests in 23 files pass; 98.5 % line coverage |
 
 This document describes the architecture, data model, API, feature internals, security model, testing and
 deployment of the application as it exists on `main`. Work that only exists on other branches (for example the
@@ -68,6 +68,7 @@ Optional integrations build on these two areas:
 | Company overview | All of the user's applications to one company | – |
 | Document generation | Tailored CV / cover letter PDF from a job description and the profile | Anthropic API key |
 | Admin dashboard | User management (add, edit, delete, reset password, impersonate) and an activity log | Admin role |
+| AI usage limits | Token usage per user and feature; monthly limits (default per user, total for the app, per-user override) | Admin role to configure |
 
 A core design rule runs through all AI features: **the AI proposes, the user decides.** Nothing the model
 produces is written to the user's profile or applications without an explicit user action. The one exception
@@ -202,8 +203,8 @@ The repository is an npm **workspaces** monorepo with two packages, `client` and
         ├── globalSetup.ts    # one in-memory MongoDB per run
         ├── setup.ts          # test environment variables
         ├── helpers.ts        # useTestDb, api(), registerUser, jsonResponse
-        ├── unit/             # 13 files
-        └── routes/           # 8 files
+        ├── unit/             # 14 files
+        └── routes/           # 9 files
 ```
 
 Source size on `main`: about 2,600 lines of server TypeScript, 2,500 lines of client code (TypeScript, Vue and CSS) and 1,500 lines of tests.
@@ -313,7 +314,7 @@ These locks only work within a single Node process (see [§15](#15-known-limitat
 
 ## 7. Data model
 
-Eight collections. Every document except `User` and `AuditLog` carries a `user` reference, and **every
+Ten collections. Every document except `User`, `AuditLog` and `AppSettings` carries a `user` reference, and **every
 query in the user-facing routes filters by `user: req.userId`**. This is the tenancy boundary. Only the admin
 routes ([§8.8](#88-admin-routesadmints)) work across users.
 
@@ -331,6 +332,7 @@ erDiagram
   PROFILE ||--|{ EDUCATION : embeds
   PROFILE ||--|{ PROJECT : embeds
   USER |o--o{ AUDIT_LOG : "acts / is target"
+  USER ||--o{ LLM_USAGE : "AI calls"
 ```
 
 ### 7.1 `users` (`models/User.ts`)
@@ -344,6 +346,8 @@ erDiagram
 | `role` | enum `user` (default), `admin` | |
 | `tokenVersion` | Number, default 0 | Copied into every session token as `ver`. Incrementing it ends all of the user's sessions (password reset, role change) |
 | `lastLoginAt` | Date or `null` | Set on each successful login |
+| `llmLimitMode` | enum `default` (default), `custom`, `unlimited` | Which monthly AI token limit applies, see [§9.10](#910-ai-usage-and-limits) |
+| `llmMonthlyLimit` | Number or `null` | Tokens per month when the mode is `custom` (0 = AI off for this user) |
 | `createdAt`, `updatedAt` | Date | timestamps |
 
 `toPublic()` returns `{ id, name, email, username, role, createdAt }`. The password hash is never returned.
@@ -430,7 +434,23 @@ One document per administrative action:
 - `target`: the user's id; `targetName`: "Name <email>", copied so entries stay readable after the user is deleted;
 - `details` and `createdAt`.
 
-Passwords are never logged. Index: `{ createdAt: -1 }`.
+Passwords are never logged. Index: `{ createdAt: -1 }`. Since the AI limits were added, the actions also include
+`user.llm_limit` and `llm.settings`.
+
+### 7.9 `llmusages` (`models/LlmUsage.ts`)
+
+One document per Claude API call:
+- `user`: who is charged; `impersonator`: the admin, if the call happened during impersonation;
+- `feature`: `cv_analysis`, `document_generation`, `email_classification` or `company_research`;
+- `model`, `inputTokens` (including cache reads and writes), `outputTokens`, `totalTokens` (input + output),
+  `webSearches` and `createdAt`.
+
+Indexes: `{ user: 1, createdAt: -1 }`, `{ createdAt: -1 }`. Usage is summed with aggregation per calendar month.
+
+### 7.10 `appsettings` (`models/AppSettings.ts`)
+
+App-wide settings, one document per `key` (unique). The `llm` document holds `defaultUserMonthlyLimit` and
+`totalMonthlyLimit` (Number, or `null` for no limit).
 
 ---
 
@@ -446,6 +466,7 @@ not revealed.
 |---|---|---|---|
 | GET | `/health` | public | `{status:"ok", db:"connected"\|"disconnected", time}` |
 | GET | `/llm/status` | public | `{configured:boolean, model}` |
+| GET | `/llm/usage` | ✓ | The signed-in user's AI usage this month: `{month, resetsAt, used, limit, remaining, blocked, blockedBy, byFeature}` |
 
 ### 8.2 Auth (`routes/auth.ts`)
 
@@ -530,6 +551,10 @@ never treated as admin, even when the impersonated user is an admin.
 | DELETE | `/admin/users/:id` | – | `204`. Deletes the account and **all** its data (profile, applications, documents and files, emails, Gmail connection with token revocation, research cache). You can't delete yourself or the last admin |
 | POST | `/admin/users/:id/impersonate` | – | `{token, user}`: a 1-hour session as that user. Not allowed for yourself or other admins |
 | GET | `/admin/audit` | – | The last 100 activity log entries |
+| GET | `/admin/llm/settings` | – | `{defaultUserMonthlyLimit, totalMonthlyLimit}` |
+| PUT | `/admin/llm/settings` | `{defaultUserMonthlyLimit, totalMonthlyLimit}` (whole numbers ≥ 0; `null` or `""` = no limit) | The saved settings |
+| GET | `/admin/llm/usage?month=YYYY-MM` | – | Usage for a month (default: current): `total`, `byFeature[]`, `users[]` (tokens, input/output, requests, web searches, effective `limit`, `limitSource`, `limitMode`, `customLimit`), `settings`, `resetsAt` |
+| PUT | `/admin/users/:id/llm-limit` | `{mode: "default"\|"custom"\|"unlimited", tokens?}` | `{limitMode, customLimit}`. `tokens` is required for `custom` |
 
 > The README's API table lists every endpoint in §8.1–8.7 except `GET /api/applications/:id`.
 
@@ -782,6 +807,55 @@ Tokens issued before this change have no `ver` and are treated as version 0, so 
 **Passwords.** Generated passwords are 14 characters from a set without look-alike characters, made with
 `crypto.randomBytes`. They are returned once in the API response and never stored in plain text or logged.
 
+### 9.10 AI usage and limits
+
+**Tracking (`llm/usage.ts`).** Every route that uses Claude runs behind the `llmBudget(feature)` middleware:
+
+| Route | Feature |
+|---|---|
+| `POST /documents/:id/analyze` | `cv_analysis` |
+| `POST /documents/generate` | `document_generation` |
+| `POST /gmail/sync` | `email_classification` |
+| `POST /companies/research` | `company_research` |
+
+The middleware runs the rest of the request in an `AsyncLocalStorage` context `{userId, impersonatorId, feature}`.
+Each LLM module calls `recordUsage(response)` right after every API call; this is 5 call sites, including both
+steps of company research and each email batch. That writes one `llmusages` document charged to the context's
+user. Usage is recorded even when the model refuses or the output can't be read, because tokens were still
+used. A failure to record is logged and never breaks the feature.
+
+**Limits.** Limits count tokens (input + output) per **calendar month in UTC**, and reset on the 1st.
+
+| Limit | Set in | Applies to |
+|---|---|---|
+| Default limit per user | Admin → AI usage → Monthly limits | Every user whose mode is `default` |
+| Per-user limit | Admin → AI usage → Set limit | `custom` (own number of tokens; 0 = AI off) or `unlimited` (only the total applies) |
+| Total limit | Admin → AI usage → Monthly limits | All users together; when reached, AI pauses for everyone |
+
+An empty field means no limit. Admins are subject to the same rules, so set yourself to `unlimited` if needed.
+
+**Enforcement.**
+- Before an AI request, `assertBudget` compares this month's usage with the effective user limit and the total
+  limit. When either is reached it answers `429 {error, code: "llm_limit"}` with a message saying when the limit
+  resets. Claude is not called, so refused requests cost nothing.
+- **Gmail sync** also checks between email batches and stops early (`limitReached: true` in the response).
+  Unprocessed emails stay pending for a later sync, because the sync window only moves forward when everything
+  was classified.
+- **Soft limits:** the check happens before a request, so a single request can go somewhat over the limit (for
+  example, company research with several searches). The next request is refused.
+- **Impersonation:** usage while an admin is signed in as a user counts towards that user and records the admin
+  in `impersonator`.
+
+**UI.**
+- Every signed-in user sees an "AI: 12k of 100k tokens" indicator in the top bar. It is amber from 80 %, red when
+  blocked, and has a per-feature breakdown on hover. It refreshes after every AI request.
+- Admins get the **AI usage** tab:
+  - the monthly limits form;
+  - totals for a chosen month (tokens, requests, web searches, input/output);
+  - a usage bar against the total limit;
+  - usage per feature;
+  - a per-user table with each user's effective limit, a usage bar and **Set limit**.
+
 ---
 
 ## 10. AI (Claude) integration
@@ -801,7 +875,8 @@ Tokens issued before this change have no `ver` and are treated as version 0, so 
   - `refusal` → 422, except in email classification, where that batch is skipped and retried on the next sync;
   - `max_tokens` → 422;
   - a missing `parsed_output` → 502.
-- **Token usage:** usage is returned to the client as `{inputTokens, outputTokens}`.
+- **Token usage:** every response is charged to the requesting user with `recordUsage(response)`, see
+  [§9.10](#910-ai-usage-and-limits). Feature responses also return usage to the client as `{inputTokens, outputTokens}`.
 
 ### 10.2 Call inventory
 
@@ -860,7 +935,9 @@ CVs, emails, job descriptions and web pages are all untrusted input. The mitigat
 | `CvImportDialog.vue` | Runs the CV analysis, shows the proposal with checkboxes, append/replace mode, imports |
 | `GithubImportDialog.vue` | Fetches repos, review list (forks hidden by default), imports the selection |
 | `ThemeSwitch.vue` | Light / Dark / Auto segmented control |
-| `AdminView.vue` | Admin tab: default-password warning, user table with search and counts, add / edit / reset password / sign in as / delete dialogs, one-time display of generated passwords, activity log |
+| `AdminView.vue` | Admin tab with sub-tabs **Users** (default-password warning, user table with search and counts, add / edit / reset password / sign in as / delete dialogs, one-time display of generated passwords), **AI usage** and **Activity log** |
+| `AdminLlmUsage.vue` | Admin → AI usage: monthly limits form, month picker, totals and per-feature usage, per-user usage with limits and the "Set limit" dialog |
+| `LlmUsageBadge.vue` | Top-bar indicator of the signed-in user's AI usage this month (also shown while impersonating) |
 
 ### 11.3 Theming
 
@@ -908,7 +985,7 @@ a flash.
 | **Default admin credentials are public.** They are in this document and the source code. If the repository is public, anyone can look them up | Full control over every account on any server where the default password was never changed | Change the password right after the first login (the dashboard and the startup log warn until you do), or set `ADMIN_PASSWORD` before the first start |
 | `cors()` with default options allows any origin | Low while auth is a Bearer token rather than cookies, but unnecessary | Restrict to the app origin, or drop it when using one origin |
 | JWT in `localStorage` | Readable by any script that runs in the page through XSS. Vue escapes output, but there is no CSP | Add a Content Security Policy (e.g. via `helmet`), or move to HttpOnly cookies with CSRF protection |
-| No rate limiting | Brute-force on `/auth/login` (including the well-known `admin` username); cost abuse of the AI endpoints | `express-rate-limit` on auth and AI routes |
+| No rate limiting | Brute-force on `/auth/login` (including the well-known `admin` username). AI cost is capped by the monthly token limits once an admin sets them, but there is no per-minute limit | `express-rate-limit` on auth routes, and a per-minute limit on AI routes |
 | No security headers | No CSP, HSTS, `X-Content-Type-Options` and so on | `helmet` |
 | Limited token revocation | A password reset, role change or account deletion ends all sessions (token version), but a single leaked token can't be revoked on its own, and users can't sign out other devices themselves | Shorter expiry plus refresh tokens, or a self-service "log out everywhere" that bumps `tokenVersion` |
 | No self-service password change | Regular users can't change their own password; only an admin can reset it | Add `POST /auth/password` with the current password |
@@ -923,8 +1000,8 @@ a flash.
 
 | Layer | Location | Approach |
 |---|---|---|
-| Unit | `server/test/unit/` (13 files) | Pure logic and integration clients. Claude, Google and GitHub are mocked (`vi.mock` of `llm/client.ts`, `vi.stubGlobal('fetch')`) |
-| API | `server/test/routes/` (8 files) | Real HTTP through Supertest against the real Express app and an in-memory MongoDB. LLM modules are mocked at the module boundary |
+| Unit | `server/test/unit/` (14 files) | Pure logic and integration clients. Claude, Google and GitHub are mocked (`vi.mock` of `llm/client.ts`, `vi.stubGlobal('fetch')`) |
+| API | `server/test/routes/` (9 files) | Real HTTP through Supertest against the real Express app and an in-memory MongoDB. LLM modules are mocked at the module boundary |
 
 **Infrastructure:**
 - `globalSetup.ts` starts one `MongoMemoryServer` per run, reusing a local `mongod` binary if one is installed.
@@ -951,15 +1028,17 @@ Tests run fully **offline and at no cost**.
 ### 13.3 Coverage gate
 
 `server/vitest.config.ts` enforces **60 %** for lines, statements, functions and branches (`src/index.ts` is
-excluded). Results with the admin dashboard (131 tests, 21 files):
+excluded). Results with the admin dashboard and AI limits (144 tests, 23 files):
 
 | Statements | Branches | Functions | Lines |
 |---|---|---|---|
-| 97.06 % | 90.25 % | 96.55 % | 98.35 % |
+| 97.27 % | 90.98 % | 96.98 % | 98.51 % |
 
 The admin tests (`test/routes/admin.test.ts`, `test/unit/adminSeed.test.ts`) cover login by username, role checks,
 every user-management rule, session invalidation, cascade deletion including files, impersonation limits and
-the activity log.
+the activity log. `test/unit/usage.test.ts` and `test/routes/llmLimits.test.ts` cover usage recording (including
+through a real request and during impersonation), month boundaries, effective limits, per-user and total
+enforcement, the admin reports and settings, and the early stop of Gmail sync.
 
 The client has no automated tests; it is type-checked with `vue-tsc`.
 
@@ -1028,6 +1107,7 @@ These findings come from reading the code on `main`. None of them breaks the tes
 | 10 | Docs | The README API table omits `GET /api/applications/:id`, and the README's stack line still says Claude is used "for CV analysis" only | `README.md` | Update |
 | 11 | Security | See [§12.2](#122-gaps-to-be-aware-of): default admin password, CORS, CSP/headers, rate limiting, token revocation | `app.ts` | – |
 | 13 | Admin | The "last admin" guards on delete and demote can't normally trigger, because the acting admin is always a second admin. They protect against races and direct database edits | `routes/admin.ts` | – |
+| 14 | AI limits | Limits are checked before each request (and between Gmail batches), so one request can go over the limit. Two simultaneous requests can both pass the check. Usage is counted in tokens, not money: web searches are counted separately, and different models cost differently | `llm/usage.ts` | Reserve an estimated budget before the call; add a cost estimate per model |
 | 12 | Frontend tests | No component or end-to-end tests | `client/` | Vitest + Vue Test Utils for logic-heavy components; Playwright for critical flows |
 
 ---

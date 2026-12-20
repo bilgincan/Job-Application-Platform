@@ -9,7 +9,9 @@ import Application from '../models/Application.ts';
 import AuditLog, { type AuditAction } from '../models/AuditLog.ts';
 import Document from '../models/Document.ts';
 import GmailConnection from '../models/GmailConnection.ts';
-import User, { ROLES, USERNAME_RE, type Role, type UserDoc } from '../models/User.ts';
+import User, { LLM_LIMIT_MODES, ROLES, USERNAME_RE, type LlmLimitMode, type Role, type UserDoc } from '../models/User.ts';
+import { LLM_FEATURES } from '../models/LlmUsage.ts';
+import { effectiveLimit, getLlmSettings, monthKey, monthStart, nextMonthStart, parseMonth, saveLlmSettings, sumUsage } from '../llm/usage.ts';
 import { deleteUserData } from '../services/userData.ts';
 
 const router = Router();
@@ -200,6 +202,85 @@ router.post('/users/:id/impersonate', h(async (req, res) => {
   const token = jwt.sign({ sub: user.id, ver: user.tokenVersion ?? 0, imp: req.userId }, config.jwtSecret, { expiresIn: config.impersonationExpiresIn });
   await audit(req, 'user.impersonate', user, `session valid for ${config.impersonationExpiresIn}`);
   res.json({ token, user: user.toPublic() });
+}));
+
+// ---- AI usage and limits -----------------------------------------------------
+
+const MAX_TOKENS_LIMIT = 1e12;
+
+/** null/"" = no limit; otherwise a whole number of tokens (0 = AI disabled). */
+function readLimit(value: unknown, name: string): { value: number | null } | { error: string } {
+  if (value === null || value === undefined || value === '') return { value: null };
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > MAX_TOKENS_LIMIT) return { error: `${name} must be a whole number of tokens (0 or more), or empty for no limit` };
+  return { value: n };
+}
+
+router.get('/llm/settings', h(async (req, res) => {
+  res.json(await getLlmSettings());
+}));
+
+router.put('/llm/settings', h(async (req, res) => {
+  const perUser = readLimit(req.body?.defaultUserMonthlyLimit, 'The default limit per user');
+  if ('error' in perUser) return res.status(400).json({ error: perUser.error });
+  const total = readLimit(req.body?.totalMonthlyLimit, 'The total limit');
+  if ('error' in total) return res.status(400).json({ error: total.error });
+  const settings = await saveLlmSettings({ defaultUserMonthlyLimit: perUser.value, totalMonthlyLimit: total.value });
+  const show = (v: number | null) => (v == null ? 'none' : v.toLocaleString('en-US'));
+  await audit(req, 'llm.settings', null, `default per user: ${show(settings.defaultUserMonthlyLimit)}, total: ${show(settings.totalMonthlyLimit)}`);
+  res.json(settings);
+}));
+
+// Usage for a month (default: the current one): totals, per feature and per user with their limits
+router.get('/llm/usage', h(async (req, res) => {
+  const start = req.query.month === undefined ? monthStart() : parseMonth(req.query.month);
+  if (!start) return res.status(400).json({ error: 'month must be YYYY-MM' });
+  const range = { createdAt: { $gte: start, $lt: nextMonthStart(start) } };
+  const [settings, total, byFeature, byUser, users] = await Promise.all([
+    getLlmSettings(),
+    sumUsage(range),
+    sumUsage(range, 'feature'),
+    sumUsage(range, 'user'),
+    User.find().select('name email username role llmLimitMode llmMonthlyLimit'),
+  ]);
+  const empty = { tokens: 0, inputTokens: 0, outputTokens: 0, webSearches: 0, calls: 0 };
+  const rows = users.map((u) => {
+    const usage = byUser.get(u.id) ?? empty;
+    const { limit, source } = effectiveLimit(u, settings);
+    return {
+      id: u.id, name: u.name, email: u.email, username: u.username || '', role: u.role,
+      ...usage, limit, limitSource: source, limitMode: u.llmLimitMode || 'default', customLimit: u.llmMonthlyLimit ?? null,
+    };
+  }).sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+  res.json({
+    month: monthKey(start),
+    isCurrentMonth: monthKey(start) === monthKey(),
+    resetsAt: nextMonthStart(start),
+    settings,
+    total: total.get('null') ?? empty,
+    byFeature: LLM_FEATURES.map((f) => ({ feature: f, ...(byFeature.get(f) ?? empty) })),
+    users: rows,
+  });
+}));
+
+// Per-user limit: "default" (use the app-wide default), "custom" (tokens) or "unlimited"
+router.put('/users/:id/llm-limit', h(async (req, res) => {
+  const user = await findUser(req, res);
+  if (!user) return;
+  const mode = req.body?.mode as LlmLimitMode;
+  if (!LLM_LIMIT_MODES.includes(mode)) return res.status(400).json({ error: `mode must be one of: ${LLM_LIMIT_MODES.join(', ')}` });
+  let tokens: number | null = null;
+  if (mode === 'custom') {
+    const limit = readLimit(req.body?.tokens, 'The limit');
+    if ('error' in limit) return res.status(400).json({ error: limit.error });
+    if (limit.value === null) return res.status(400).json({ error: 'Enter a token limit for a custom limit.' });
+    tokens = limit.value;
+  }
+  user.llmLimitMode = mode;
+  user.llmMonthlyLimit = tokens;
+  await user.save();
+  await audit(req, 'user.llm_limit', user, mode === 'custom' ? `${tokens!.toLocaleString('en-US')} tokens per month` : mode);
+  res.json({ limitMode: user.llmLimitMode, customLimit: user.llmMonthlyLimit ?? null });
 }));
 
 export default router;

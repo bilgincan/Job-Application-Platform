@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { asMock } from '../mocks.ts';
 
+vi.mock('../../src/llm/usage.ts', () => ({ recordUsage: vi.fn(), budgetExceeded: vi.fn().mockResolvedValue(false) }));
 vi.mock('../../src/llm/client.ts', async (importOriginal) => ({ ...(await importOriginal()), getClient: vi.fn() }));
 const getClient = asMock((await import('../../src/llm/client.ts')).getClient);
 const { classifyEmails, EMAIL_CATEGORIES } = await import('../../src/llm/emailClassifier.ts');
@@ -56,5 +57,17 @@ describe('classifyEmails', () => {
   it('requires an API key', async () => {
     getClient.mockReturnValue(null);
     await expect(classifyEmails([email(1)])).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe('monthly AI limit', () => {
+  it('stops between batches when the limit is reached and reports it', async () => {
+    const usage = await import('../../src/llm/usage.ts');
+    asMock(usage.budgetExceeded).mockResolvedValue(true);
+    const { byId, limitReached } = await classifyEmails(Array.from({ length: 23 }, (_, i) => email(i)));
+    expect(limitReached).toBe(true);
+    expect(parse).toHaveBeenCalledTimes(1); // only the first batch ran
+    expect(byId.size).toBe(10);
+    expect(usage.recordUsage).toHaveBeenCalledTimes(1);
   });
 });

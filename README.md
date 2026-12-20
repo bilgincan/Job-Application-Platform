@@ -4,7 +4,7 @@ Track your job applications and keep your profile in one place. The app has two 
 
 - **My Applications**: each application with company, position, status, job description, your expected start date, your salary expectation and the salary the company gives. Connect Gmail and the app spots confirmations, interview invites, offers and rejections in your inbox and suggests updates. Each company can be researched on the web with one click, and clicking a company shows all your applications there. From a job description, the app can generate a tailored CV and cover letter as PDFs.
 - **About me**: work experience, education, projects, and your CVs / cover letters. It can be filled automatically from an uploaded CV using AI (Anthropic Claude), and projects can be imported from your public GitHub repositories.
-- **Admin** (admins only): user management (add, edit, delete, reset password, sign in as a user) and an activity log.
+- **Admin** (admins only): user management (add, edit, delete, reset password, sign in as a user), AI usage limits and an activity log.
 
 Stack: **TypeScript** throughout, **Vue 3 + Vite** frontend, **Node.js + Express** backend, **MongoDB** (Mongoose), JWT login/register, **Anthropic Claude** for CV analysis.
 
@@ -338,6 +338,23 @@ The dashboard warns you until you do. To use other initial credentials, set `ADM
 `ADMIN_EMAIL` and `ADMIN_NAME` in `server/.env` before the first start. Details are in the
 [technical documentation](docs/TECHNICAL_DOCUMENTATION.md#99-administration).
 
+## AI usage limits
+
+Every Claude request is counted per user and per feature (CV analysis, CV / cover letter generation, Gmail email
+analysis, company research). Each user sees their usage this month in the top bar, for example
+"AI: 12k of 100k tokens".
+
+Admins manage limits in **Admin → AI usage**:
+
+- **Default limit per user:** monthly tokens for everyone without their own limit.
+- **Total limit:** monthly tokens for all users together; when reached, AI pauses for everyone.
+- **Per-user limit:** **Set limit** on a user, to use the default, set a custom number (0 turns AI off for that
+  user) or make them unlimited.
+- Usage for any of the last 12 months, per feature and per user.
+
+Limits count input + output tokens, reset on the 1st of each month (UTC), and are checked before each AI request.
+When a limit is reached, the feature shows a message saying when it resets. Everything else keeps working.
+
 ## Docker
 
 The whole stack (the app plus MongoDB) starts with one command. You only need Docker:
@@ -402,6 +419,10 @@ npm start          # Express serves the API and the built client on :3000
 | DELETE | /api/admin/users/:id | admin | Delete a user and all their data |
 | POST   | /api/admin/users/:id/impersonate | admin | 1-hour session as that user |
 | GET    | /api/admin/audit | admin | Last 100 admin actions |
+| GET    | /api/llm/usage | ✓ | Your AI usage and limit this month |
+| GET/PUT | /api/admin/llm/settings | admin | Default per-user and total monthly token limits |
+| GET    | /api/admin/llm/usage?month=YYYY-MM | admin | Usage per feature and per user, with limits |
+| PUT    | /api/admin/users/:id/llm-limit | admin | `{mode: "default"\|"custom"\|"unlimited", tokens?}` |
 | GET    | /api/applications  | ✓    | List your applications |
 | GET    | /api/applications/:id | ✓ | One application |
 | POST   | /api/applications  | ✓    | Create an application |

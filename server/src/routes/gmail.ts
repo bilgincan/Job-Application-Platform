@@ -14,6 +14,7 @@ import {
 import { classifyEmails, type EmailClassification } from '../llm/emailClassifier.ts';
 import { llmConfigured, respondLlmError } from '../llm/client.ts';
 import { suggest } from '../services/emailSuggestions.ts';
+import { llmBudget } from '../llm/usage.ts';
 
 const router = Router();
 
@@ -105,7 +106,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out;
 }
 
-router.post('/sync', h(async (req, res) => {
+router.post('/sync', llmBudget('email_classification'), h(async (req, res) => {
   const conn = await GmailConnection.findOne({ user: req.userId });
   if (!conn) return res.status(400).json({ error: 'Connect Gmail first.' });
   if (!llmConfigured()) return res.status(503).json({ error: 'AI is not configured. Set ANTHROPIC_API_KEY in server/.env to analyze emails.' });
@@ -136,9 +137,9 @@ router.post('/sync', h(async (req, res) => {
     const remaining = todo.length - batch.length;
 
     const emails = (await mapLimit(batch, 5, (id) => gmail.getMessage(id))).map(parseMessage);
-    const { byId, usage } = emails.length
+    const { byId, usage, limitReached } = emails.length
       ? await classifyEmails(emails)
-      : { byId: new Map<string, EmailClassification>(), usage: null };
+      : { byId: new Map<string, EmailClassification>(), usage: null, limitReached: false };
 
     const docs = [];
     for (const e of emails) {
@@ -167,8 +168,9 @@ router.post('/sync', h(async (req, res) => {
       scanned: emails.length,
       relevant: docs.filter((d) => d.relevant).length,
       discarded: docs.filter((d) => !d.relevant).length,
-      remaining,
+      remaining: remaining + (emails.length - byId.size),
       usage,
+      limitReached, // stopped early because the monthly AI limit was reached
     });
   } finally {
     syncing.delete(req.userId);

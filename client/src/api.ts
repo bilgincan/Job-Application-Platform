@@ -1,6 +1,6 @@
 import { auth, clearSession, stopImpersonation } from './auth.ts';
 import type {
-  AdminStatus, AdminUser, AuditEntry, Impersonator, UserInput,
+  AdminStatus, AdminUser, AuditEntry, Impersonator, UserInput, AdminLlmUsage, LlmLimitMode, LlmSettings, MyLlmUsage,
   Application, ApplicationStatus, CompanyOverview, CompanyProfile, CvAnalysis, EmailEvent, GenerateRequest, GithubUser,
   GmailStatus, ImportResult, LlmStatus, Profile, ProfileImport, RepoProposal, Saved, SectionEntries, SectionKey, Session,
   StoredDocument, SyncResult, TokenUsage, User,
@@ -28,6 +28,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 const json = <T>(method: string, path: string, body: unknown) => request<T>(path, { method, body: JSON.stringify(body) });
 
+/** Tells the usage indicator to refresh after a request that may have used AI. */
+const usedAi = <T>(p: Promise<T>): Promise<T> => p.finally(() => window.dispatchEvent(new Event('llm-usage-changed')));
+
 export const api = {
   health: () => request<{ status: string; db: 'connected' | 'disconnected'; time: string }>('/health'),
 
@@ -43,10 +46,16 @@ export const api = {
   adminResetPassword: (id: string, password = '') =>
     json<{ ok: boolean; generatedPassword?: string; token?: string }>('POST', `/admin/users/${id}/reset-password`, { password }),
   adminDeleteUser: (id: string) => request<null>(`/admin/users/${id}`, { method: 'DELETE' }),
+  adminLlmSettings: () => request<LlmSettings>('/admin/llm/settings'),
+  adminSaveLlmSettings: (data: LlmSettings) => json<LlmSettings>('PUT', '/admin/llm/settings', data),
+  adminLlmUsage: (month?: string) => request<AdminLlmUsage>(`/admin/llm/usage${month ? `?month=${month}` : ''}`),
+  adminSetLlmLimit: (id: string, mode: LlmLimitMode, tokens?: number | null) =>
+    json<{ limitMode: LlmLimitMode; customLimit: number | null }>('PUT', `/admin/users/${id}/llm-limit`, { mode, tokens }),
   adminImpersonate: (id: string) => json<Session>('POST', `/admin/users/${id}/impersonate`, {}),
 
   llmStatus: () => request<LlmStatus>('/llm/status'),
-  analyzeDocument: (id: string) => json<CvAnalysis>('POST', `/documents/${id}/analyze`, {}),
+  analyzeDocument: (id: string) => usedAi(json<CvAnalysis>('POST', `/documents/${id}/analyze`, {})),
+  myLlmUsage: () => request<MyLlmUsage>('/llm/usage'),
   importProfile: (data: ProfileImport) => json<ImportResult>('POST', '/profile/import', data),
 
   githubPreview: (github: string) => json<{ user: GithubUser; repos: RepoProposal[] }>('POST', '/profile/github/preview', { github }),
@@ -68,16 +77,16 @@ export const api = {
   gmailStatus: () => request<GmailStatus>('/gmail/status'),
   gmailConnectUrl: () => request<{ url: string }>('/gmail/connect'),
   gmailDisconnect: (deleteData: boolean) => json<{ ok: boolean }>('POST', '/gmail/disconnect', { deleteData }),
-  gmailSync: () => json<SyncResult>('POST', '/gmail/sync', {}),
+  gmailSync: () => usedAi(json<SyncResult>('POST', '/gmail/sync', {})),
   emailEvents: (status: EmailEvent['status'] = 'pending') => request<EmailEvent[]>(`/gmail/events?status=${status}`),
   applyEmailEvent: (id: string) => json<{ ok: boolean; action: string; application: Application | null }>('POST', `/gmail/events/${id}/apply`, {}),
   dismissEmailEvent: (id: string) => json<{ ok: boolean }>('POST', `/gmail/events/${id}/dismiss`, {}),
 
   getCompany: (name: string) => request<CompanyOverview>(`/companies?name=${encodeURIComponent(name)}`),
-  researchCompany: (name: string, applicationId?: string) =>
-    json<{ profile: CompanyProfile; usage: TokenUsage; searches: number }>('POST', '/companies/research', { name, applicationId }),
+  researchCompany: (name: string, applicationId?: string) => usedAi(
+    json<{ profile: CompanyProfile; usage: TokenUsage; searches: number }>('POST', '/companies/research', { name, applicationId })),
 
-  generateDocument: (data: GenerateRequest) => json<StoredDocument>('POST', '/documents/generate', data),
+  generateDocument: (data: GenerateRequest) => usedAi(json<StoredDocument>('POST', '/documents/generate', data)),
 
   listDocuments: () => request<StoredDocument[]>('/documents'),
   uploadDocument: (file: File, type: string, label: string): Promise<StoredDocument> => {

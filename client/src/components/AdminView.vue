@@ -4,13 +4,17 @@ import { api } from '../api.ts';
 import { auth, setSession, startImpersonation } from '../auth.ts';
 import { errorMessage } from '../fields.ts';
 import type { AdminStatus, AdminUser, AuditEntry, Role, UserInput } from '../types.ts';
+import AdminLlmUsage from './AdminLlmUsage.vue';
 
-// Admin dashboard: user management (add, edit, delete, reset password, impersonate) and an audit log.
+// Admin dashboard: user management (add, edit, delete, reset password, impersonate), AI usage and limits,
+// and an activity log.
 
 const users = ref<AdminUser[]>([]);
 const status = ref<AdminStatus | null>(null);
 const audit = ref<AuditEntry[]>([]);
-const showAudit = ref(false);
+type Tab = 'users' | 'ai' | 'activity';
+const TABS: { key: Tab; label: string }[] = [{ key: 'users', label: 'Users' }, { key: 'ai', label: 'AI usage' }, { key: 'activity', label: 'Activity log' }];
+const tab = ref<Tab>('users');
 const loading = ref(true);
 const error = ref('');
 const notice = ref('');
@@ -29,7 +33,7 @@ async function load() {
   error.value = '';
   try {
     [users.value, status.value] = await Promise.all([api.adminUsers(search.value), api.adminStatus()]);
-    if (showAudit.value) audit.value = await api.adminAudit();
+    if (tab.value === 'activity') audit.value = await api.adminAudit();
   } catch (e) {
     error.value = errorMessage(e);
   } finally {
@@ -43,9 +47,10 @@ watch(search, () => {
   searchTimer = setTimeout(load, 250);
 });
 
-async function toggleAudit() {
-  showAudit.value = !showAudit.value;
-  if (showAudit.value) {
+async function selectTab(key: Tab) {
+  tab.value = key;
+  notice.value = '';
+  if (key === 'activity') {
     try { audit.value = await api.adminAudit(); } catch (e) { error.value = errorMessage(e); }
   }
 }
@@ -142,6 +147,7 @@ const dateTime = (v: string) => new Date(v).toLocaleString(undefined, { dateStyl
 const ACTION_LABEL: Record<AuditEntry['action'], string> = {
   'user.create': 'Added user', 'user.update': 'Edited user', 'user.delete': 'Deleted user',
   'user.reset_password': 'Reset password', 'user.impersonate': 'Signed in as user', 'admin.seed': 'Default admin created',
+  'user.llm_limit': 'Set AI limit', 'llm.settings': 'Changed AI limits',
 };
 const dialogTitle = computed(() => {
   if (!dialog.value) return '';
@@ -162,9 +168,19 @@ onMounted(load);
         <p class="meta" v-if="status">{{ status.users }} user{{ status.users === 1 ? '' : 's' }} · {{ status.admins }} admin{{ status.admins === 1 ? '' : 's' }}</p>
       </div>
       <div class="admin-actions">
-        <button class="secondary" @click="toggleAudit">{{ showAudit ? 'Hide activity log' : 'Activity log' }}</button>
-        <button @click="open('create')">+ Add user</button>
+        <button v-if="tab === 'users'" @click="open('create')">+ Add user</button>
       </div>
+    </div>
+
+    <div class="tabs admin-tabs" role="tablist">
+      <button
+        v-for="t in TABS"
+        :key="t.key"
+        role="tab"
+        :aria-selected="tab === t.key"
+        :class="{ active: tab === t.key }"
+        @click="selectTab(t.key)"
+      >{{ t.label }}</button>
     </div>
 
     <div v-if="status?.usingDefaultPassword && me" class="warning-box" role="alert">
@@ -185,7 +201,9 @@ onMounted(load);
       </div>
     </div>
 
-    <div v-if="showAudit" class="card">
+    <AdminLlmUsage v-if="tab === 'ai'" />
+
+    <div v-if="tab === 'activity'" class="card">
       <h3 class="audit-title">Activity log</h3>
       <p v-if="!audit.length" class="empty">No admin activity yet.</p>
       <table v-else class="apps-table audit-table">
@@ -202,7 +220,7 @@ onMounted(load);
       </table>
     </div>
 
-    <div class="card">
+    <div v-if="tab === 'users'" class="card">
       <div class="toolbar compact-toolbar">
         <input v-model="search" type="search" placeholder="Search name, email or username" aria-label="Search users" class="admin-search" />
       </div>
